@@ -60,8 +60,8 @@ github.com/ccxt/ccxt/go/v4 v4.5.78 h1:TUUhC1SVi0ecSthpHz5j4nNi9YUqtI5zATADagobpp
 github.com/ccxt/ccxt/go/v4 v4.5.78/go.mod h1:07lnjRFMDZ6P+dsmtKAiX8EHOa7GcMzObzGjfwuGoX8=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
-github.com/cinar/indicator/v2 v2.1.46 h1:yOptkFFgtQNe41s8lh/Vh7tNhDRKPQ2yaE2onqc5/qo=
-github.com/cinar/indicator/v2 v2.1.46/go.mod h1:Ts293VYPlwl2QpRdXw+LJmadRmYEmrmkKWdvNGA/xQs=
+github.com/cinar/indicator/v2 v2.1.47 h1:9V2/PFDwxcyEpLne3rhsUYzo/3PicnSMY+R6mMf56bU=
+github.com/cinar/indicator/v2 v2.1.47/go.mod h1:Ts293VYPlwl2QpRdXw+LJmadRmYEmrmkKWdvNGA/xQs=
 github.com/cloudwego/base64x v0.1.7 h1:NppS+Fgzg5ovhn4NkUXaDT3x9jldgH5ToMCqzBSi2zI=
 github.com/cloudwego/base64x v0.1.7/go.mod h1:Cu1PV9zfrSf7ET2tIbWbbEy7jO7HHJ13q4X2SQ8aWYg=
 github.com/cockroachdb/errors v1.11.3 h1:5bA+k2Y6r+oz/6Z/RFlNeVCesGARKuC6YymtcDrbC/I=
