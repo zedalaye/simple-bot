@@ -254,6 +254,7 @@ downtrends.
 Comprehensive documentation is available in the [`doc/`](doc/) directory:
 
 - **[Quick Start](doc/README.md)** - Documentation hub and navigation
+- **[Deploying](doc/DEPLOYMENT.md)** - Releasing the bot and the notification relay
 - **[System Architecture](doc/ARCHITECTURE.md)** - Component design and data flow
 - **[Database Schema](doc/DATABASE.md)** - Tables, migrations, and relationships
 - **[Available Binaries](doc/BINARIES.md)** - Executables and their purposes
