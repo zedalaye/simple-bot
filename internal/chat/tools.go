@@ -55,7 +55,7 @@ func toolDefs() []anthropic.ToolUnionParam {
 			nil),
 
 		tool("sync_candles",
-			"Récupère les dernières bougies OHLCV d'une timeframe DEPUIS L'EXCHANGE (lecture seule) et les enregistre en base, pour rafraîchir les données avant une analyse ou un backtest. À utiliser quand la fraîcheur compte (conditions récentes, prix actuel) car les données en base peuvent dater si le bot est éteint. Renvoie le nombre de bougies récupérées et le dernier prix de clôture.",
+			"Récupère les dernières bougies OHLCV d'une timeframe DEPUIS L'EXCHANGE (lecture seule) et les enregistre en base, pour rafraîchir les données avant une analyse ou un backtest. À utiliser quand la fraîcheur compte (conditions récentes, prix actuel, dernières bougies dans un backtest) car les données en base peuvent dater si le bot est éteint ; inutile pour une analyse purement historique, et chaque appel sollicite l'exchange. Renvoie le nombre de bougies récupérées et le dernier prix de clôture.",
 			map[string]any{
 				"timeframe": map[string]any{"type": "string", "description": "Timeframe à rafraîchir (ex: 15m, 1h, 4h)"},
 				"limit":     map[string]any{"type": "integer", "description": "Nombre de bougies à récupérer (défaut 200, max 1000)"},
@@ -63,7 +63,7 @@ func toolDefs() []anthropic.ToolUnionParam {
 			[]string{"timeframe"}),
 
 		tool("get_market_snapshot",
-			"Calcule les indicateurs techniques COURANTS (RSI, volatilité, tendance via EMA rapide/lente) sur les bougies en base, avec exactement la même math que les stratégies. Avec strategy_id : utilise les timeframes/périodes configurés de cette stratégie (ce qu'elle « voit » maintenant). Signale si les données datent — pense à sync_candles d'abord si la fraîcheur compte.",
+			"Calcule les indicateurs techniques COURANTS (RSI, volatilité, tendance via EMA rapide/lente) sur les bougies en base, avec exactement la même math que les stratégies : à utiliser pour lire les conditions actuelles plutôt que de les deviner. Avec strategy_id : utilise les timeframes/périodes configurés de cette stratégie (ce qu'elle « voit » maintenant). Signale si les données datent — pense à sync_candles d'abord si la fraîcheur compte.",
 			map[string]any{
 				"strategy_id": map[string]any{"type": "integer", "description": "Optionnel : utiliser les timeframes/périodes de cette stratégie"},
 				"timeframe":   map[string]any{"type": "string", "description": "Optionnel : forcer le timeframe du RSI et de la tendance"},
