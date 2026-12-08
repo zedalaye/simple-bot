@@ -69,16 +69,24 @@ type instanceState struct {
 
 // Store conserve l'état des instances en mémoire.
 //
-// Volontairement non persistant pour l'instant : tout ce qu'il contient est soit
-// rafraîchi au prochain snapshot (l'état), soit un historique d'agrément (les
-// événements). Un redémarrage du relay coûte l'historique, pas la supervision.
-// Y adosser Redis ou SQLite reste possible derrière la même API.
+// L'état des instances reste volontairement en mémoire : il est soit rafraîchi
+// au prochain snapshot (l'état), soit un historique d'agrément (les événements).
+// Un redémarrage du relay coûte l'historique, pas la supervision.
+//
+// Les abonnements push font exception (voir PersistSubscriptions) : le
+// navigateur, lui, se croit toujours abonné après un redémarrage du relay. Les
+// perdre rendait le téléphone muet sans que rien ne le signale.
 type Store struct {
 	mu        sync.Mutex
 	instances map[string]*instanceState
 	// Les abonnements push sont globaux : on s'abonne depuis un téléphone, pas
 	// pour une instance en particulier.
 	subscriptions map[string]Subscription // indexés par endpoint
+
+	// subsFile et vapidKey : renseignés par PersistSubscriptions. Vide = les
+	// abonnements ne vivent qu'en mémoire (tests, relay lancé sans volume).
+	subsFile string
+	vapidKey string
 }
 
 func NewStore() *Store {
@@ -94,10 +102,16 @@ func (s *Store) AddSubscription(sub Subscription) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// L'application renvoie son abonnement à chaque ouverture : un abonnement
+	// inchangé garde sa date d'origine et n'occasionne aucune écriture.
+	if prev, ok := s.subscriptions[sub.Endpoint]; ok && prev.Keys == sub.Keys {
+		return
+	}
 	if sub.CreatedAt.IsZero() {
 		sub.CreatedAt = time.Now()
 	}
 	s.subscriptions[sub.Endpoint] = sub
+	s.saveSubscriptionsLocked()
 }
 
 // RemoveSubscription oublie un abonnement, sur désinscription volontaire ou
@@ -105,7 +119,12 @@ func (s *Store) AddSubscription(sub Subscription) {
 func (s *Store) RemoveSubscription(endpoint string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if _, ok := s.subscriptions[endpoint]; !ok {
+		return
+	}
 	delete(s.subscriptions, endpoint)
+	s.saveSubscriptionsLocked()
 }
 
 // Subscriptions retourne les abonnements actifs.

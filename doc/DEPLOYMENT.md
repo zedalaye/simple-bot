@@ -100,14 +100,20 @@ docker compose -f docker-compose.relay.yml up -d
 
 `pull_policy: build` in `docker-compose.relay.yml` makes `up` build the image on the host. The
 secrets (`RELAY_INGEST_TOKEN`, `RELAY_API_TOKEN`, `VAPID_*`) live in the Hatchbox application's
-environment variables.
+environment variables. **Never change the `VAPID_*` pair:** every phone subscription is tied to it.
+
+Push subscriptions are stored in the named volume `relay-data` (`simple-bot-relay_relay-data` on
+the host), mounted on `/data`. `down` keeps it and Compose creates it on the first `up`.
+**Never run `down -v`:** it deletes the volume.
 
 Then check:
 
 - `https://<relay-host>/healthz` returns `{"status":"healthy"}`.
-- **Re-enable push notifications on your phone.** The relay keeps its subscriptions in memory, so
-  every redeployment forgets them while the app still shows "Notifications activées". Tap that
-  button once to disable, then again to enable. The event history is lost too.
+- The relay log shows `push: N abonnement(s) rechargé(s)` with no `push:` errors.
+
+Nothing needs to be done on your phone. Each time the app opens, it sends its subscription to the
+relay again, so opening it once repairs a lost subscription (deleted volume, or the first deployment
+with this volume) or a changed VAPID pair. The event history is still lost on each redeployment.
 
 Good to know:
 
