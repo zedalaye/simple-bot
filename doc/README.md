@@ -45,6 +45,7 @@ storage/.env.tg            # Common Telegram notifications using BotFather insta
 ### 🛠️ **Usage & Operation**
 - **[BINARIES.md](BINARIES.md)** - Available executables and their purposes
 - **[API.md](API.md)** - Web API endpoints and usage
+- **[DEPLOYMENT.md](DEPLOYMENT.md)** - Deploying the trading bot and the notification relay
 
 ### 💻 **Development**
 - **[DEVELOPMENT.md](DEVELOPMENT.md)** - Development setup, testing, and contributing
