@@ -1,6 +1,8 @@
 package backtest
 
 import (
+	"context"
+	"errors"
 	"math"
 	"testing"
 
@@ -98,5 +100,47 @@ func TestEngineProducesCycles(t *testing.T) {
 	// Chaque cycle bouclé vend au-dessus de l'achat -> 100 % de réussite par construction.
 	if res.WinRate != 100 {
 		t.Errorf("win rate = %.0f%%, attendu 100%% (vente uniquement à la cible)", res.WinRate)
+	}
+}
+
+// cancelAfter est un contexte dont Err() devient context.Canceled à partir du
+// n-ième appel : il simule une annulation survenue en pleine simulation.
+type cancelAfter struct {
+	context.Context
+	n, calls int
+}
+
+func (c *cancelAfter) Err() error {
+	c.calls++
+	if c.calls >= c.n {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestRunContextStopsWhenCancelled vérifie que RunContext s'interrompt au
+// milieu du chemin de prix quand le contexte est annulé.
+func TestRunContextStopsWhenCancelled(t *testing.T) {
+	candles := makeCandles(3*ctxCheckEvery, func(i int) float64 { return 100 + 2*math.Sin(float64(i)/3.0) })
+	threshold, period, volPeriod, adj := 100.0, 14, 7, 0.0
+	cfg := Config{
+		Pair: "BTC/USDC", PriceTimeframe: "15m", FeeRate: 0.001,
+		Precision: algorithms.MarketPrecision{Price: 0.01, Amount: 0.000001},
+		Strategy: database.Strategy{
+			Name: "test", AlgorithmName: "rsi_dca", Enabled: true,
+			RSIThreshold: &threshold, RSIPeriod: &period, RSITimeframe: "15m",
+			ProfitTarget: 1.0, TrailingStopDelta: 0.1, SellOffset: 0.1,
+			VolatilityPeriod: &volPeriod, VolatilityAdjustment: &adj, VolatilityTimeframe: "15m",
+			QuoteAmount: 20, BuyIntervalSeconds: 3600,
+		},
+	}
+	// Appel 1 : contrôle d'entrée ; appel 2 : bougie 0 ; appel 3 : bougie 1024.
+	ctx := &cancelAfter{Context: context.Background(), n: 3}
+	_, err := RunContext(ctx, cfg, map[string][]database.Candle{"15m": candles})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("attendu context.Canceled, obtenu %v", err)
+	}
+	if ctx.calls != 3 {
+		t.Errorf("attendu l'arrêt au 3e contrôle, obtenu %d contrôles", ctx.calls)
 	}
 }
