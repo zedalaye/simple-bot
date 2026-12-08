@@ -6,6 +6,7 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"bot/internal/algorithms"
 	"bot/internal/backtest"
+	"bot/internal/bot"
 	"bot/internal/core/database"
 
 	"github.com/anthropics/anthropic-sdk-go"
@@ -77,10 +79,10 @@ func toolDefs() []anthropic.ToolUnionParam {
 				"strategy_id":           map[string]any{"type": "integer", "description": "Stratégie de base"},
 				"rsi_timeframes":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Timeframes RSI à tester, ex: [\"15m\",\"1h\"]"},
 				"rsi_thresholds":        map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "Seuils RSI à tester, ex: [40,45,50]"},
-				"profit_targets":        map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "Cibles de profit en %% à tester"},
+				"profit_targets":        map[string]any{"type": "array", "items": map[string]any{"type": "number"}, "description": "Cibles de profit en % à tester"},
 				"buy_intervals_seconds": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "Intervalles d'achat en secondes à tester"},
 				"price_timeframe":       map[string]any{"type": "string", "description": "Granularité du chemin de prix (défaut 15m)"},
-				"fee_pct":               map[string]any{"type": "number", "description": "Frais par côté en %% (défaut 0.1)"},
+				"fee_pct":               map[string]any{"type": "number", "description": "Frais par côté en % (défaut 0.1)"},
 				"from":                  map[string]any{"type": "string", "description": "Début YYYY-MM-DD (optionnel)"},
 				"to":                    map[string]any{"type": "string", "description": "Fin YYYY-MM-DD (optionnel)"},
 			},
@@ -92,12 +94,12 @@ func toolDefs() []anthropic.ToolUnionParam {
 				"strategy_id":           map[string]any{"type": "integer", "description": "Stratégie de base à backtester"},
 				"rsi_timeframe":         map[string]any{"type": "string", "description": "Surcharge du timeframe RSI (ex: 15m, 1h)"},
 				"rsi_threshold":         map[string]any{"type": "number", "description": "Surcharge du seuil RSI (ex: 45)"},
-				"profit_target":         map[string]any{"type": "number", "description": "Surcharge de la cible de profit en %% (ex: 1.0)"},
+				"profit_target":         map[string]any{"type": "number", "description": "Surcharge de la cible de profit en % (ex: 1.0)"},
 				"buy_interval_seconds":  map[string]any{"type": "integer", "description": "Surcharge de l'intervalle d'achat en secondes (ex: 43200 pour 12h)"},
 				"quote_amount":          map[string]any{"type": "number", "description": "Surcharge du montant par ordre (quote)"},
 				"max_concurrent_cycles": map[string]any{"type": "integer", "description": "Surcharge du plafond de cycles simultanés (0 = illimité)"},
 				"price_timeframe":       map[string]any{"type": "string", "description": "Granularité de simulation du chemin de prix (défaut 15m)"},
-				"fee_pct":               map[string]any{"type": "number", "description": "Frais par côté en %% (défaut 0.1)"},
+				"fee_pct":               map[string]any{"type": "number", "description": "Frais par côté en % (défaut 0.1)"},
 				"from":                  map[string]any{"type": "string", "description": "Date de début YYYY-MM-DD (optionnel)"},
 				"to":                    map[string]any{"type": "string", "description": "Date de fin YYYY-MM-DD (optionnel)"},
 			},
@@ -108,7 +110,13 @@ func toolDefs() []anthropic.ToolUnionParam {
 // dispatch exécute l'outil demandé par Claude et renvoie le résultat (texte
 // JSON) + un flag d'erreur. rawInput est le JSON brut des arguments produits par
 // le modèle.
-func (a *Agent) dispatch(name, rawInput string) (string, bool) {
+//
+// ctx est celui de la requête HTTP : un outil déjà en cours (backtest, synchro)
+// s'interrompt quand le client se déconnecte. st porte le budget de l'échange.
+func (a *Agent) dispatch(ctx context.Context, st *requestState, name, rawInput string) (string, bool) {
+	if err := ctx.Err(); err != nil {
+		return fmt.Sprintf("requête annulée : %v", err), true
+	}
 	switch name {
 	case "list_strategies":
 		return a.toolListStrategies()
@@ -117,13 +125,13 @@ func (a *Agent) dispatch(name, rawInput string) (string, bool) {
 	case "get_performance_stats":
 		return a.toolGetPerformanceStats(rawInput)
 	case "sync_candles":
-		return a.toolSyncCandles(rawInput)
+		return a.toolSyncCandles(ctx, st, rawInput)
 	case "get_market_snapshot":
 		return a.toolMarketSnapshot(rawInput)
 	case "sweep_backtest":
-		return a.toolSweepBacktest(rawInput)
+		return a.toolSweepBacktest(ctx, rawInput)
 	case "run_backtest":
-		return a.toolRunBacktest(rawInput)
+		return a.toolRunBacktest(ctx, rawInput)
 	default:
 		return fmt.Sprintf("outil inconnu : %q", name), true
 	}
@@ -226,7 +234,7 @@ func (a *Agent) toolGetPerformanceStats(rawInput string) (string, bool) {
 	return jsonResult(stats)
 }
 
-func (a *Agent) toolSyncCandles(rawInput string) (string, bool) {
+func (a *Agent) toolSyncCandles(ctx context.Context, st *requestState, rawInput string) (string, bool) {
 	var in struct {
 		Timeframe string `json:"timeframe"`
 		Limit     int    `json:"limit"`
@@ -245,13 +253,29 @@ func (a *Agent) toolSyncCandles(rawInput string) (string, bool) {
 		limit = 1000
 	}
 
+	// Budget de l'échange : on refuse au-delà de maxSyncCalls appels, et on
+	// ramène la demande à ce qui reste du plafond de bougies. Le budget est
+	// consommé à la demande (avant l'appel réseau), même si l'appel échoue.
+	if st.syncCalls >= maxSyncCalls || st.syncCandles >= maxSyncCandles {
+		return fmt.Sprintf("limite de synchro atteinte pour cette question (%d appels, %d bougies au plus) : "+
+			"aucun appel à l'exchange n'a été fait. Travaille avec les bougies déjà en base, "+
+			"ou invite l'utilisateur à poser une nouvelle question s'il faut d'autres données fraîches.",
+			maxSyncCalls, maxSyncCandles), true
+	}
+	requested := limit
+	if remaining := maxSyncCandles - st.syncCandles; limit > remaining {
+		limit = remaining
+	}
+	st.syncCalls++
+	st.syncCandles += limit
+
 	ex, err := a.getExchange()
 	if err != nil {
 		return err.Error(), true
 	}
 	// Lecture seule : on récupère les bougies publiques puis on les persiste.
 	// SaveCandle est idempotent (upsert) : aucun doublon.
-	candles, err := ex.FetchCandles(a.pair, in.Timeframe, nil, int64(limit))
+	candles, err := fetchCandlesCtx(ctx, ex, a.pair, in.Timeframe, int64(limit))
 	if err != nil {
 		return fmt.Sprintf("échec du fetch OHLCV %s/%s : %v", a.pair, in.Timeframe, err), true
 	}
@@ -260,13 +284,16 @@ func (a *Agent) toolSyncCandles(rawInput string) (string, bool) {
 	}
 	saved := 0
 	for _, c := range candles {
+		if ctx.Err() != nil {
+			return fmt.Sprintf("synchro interrompue (requête annulée) après %d bougies enregistrées", saved), true
+		}
 		if err := a.db.SaveCandle(a.pair, in.Timeframe, c.Timestamp, c.Open, c.High, c.Low, c.Close, c.Volume); err != nil {
 			continue
 		}
 		saved++
 	}
 	last := candles[len(candles)-1]
-	return jsonResult(map[string]any{
+	out := map[string]any{
 		"pair":            a.pair,
 		"timeframe":       in.Timeframe,
 		"fetched":         len(candles),
@@ -274,7 +301,37 @@ func (a *Agent) toolSyncCandles(rawInput string) (string, bool) {
 		"latest_close":    last.Close,
 		"latest_bar_time": time.UnixMilli(last.Timestamp).UTC().Format("2006-01-02 15:04 UTC"),
 		"latest_bar_ms":   last.Timestamp,
-	})
+		"budget_left": map[string]int{
+			"calls":   maxSyncCalls - st.syncCalls,
+			"candles": maxSyncCandles - st.syncCandles,
+		},
+	}
+	if limit < requested {
+		out["limit_reduced"] = fmt.Sprintf("demande ramenée de %d à %d bougies (plafond de synchro de la question)", requested, limit)
+	}
+	return jsonResult(out)
+}
+
+// fetchCandlesCtx appelle FetchCandles en rendant la main dès que ctx est
+// annulé. Le client exchange (ccxt) n'accepte pas de contexte : l'appel réseau
+// en vol se termine en arrière-plan, mais son résultat est ignoré et rien n'est
+// écrit en base.
+func fetchCandlesCtx(ctx context.Context, ex candleFetcher, pair, timeframe string, limit int64) ([]bot.Candle, error) {
+	type result struct {
+		candles []bot.Candle
+		err     error
+	}
+	ch := make(chan result, 1) // tamponné : la goroutine ne bloque jamais
+	go func() {
+		c, err := ex.FetchCandles(pair, timeframe, nil, limit)
+		ch <- result{c, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("requête annulée : %w", ctx.Err())
+	case r := <-ch:
+		return r.candles, r.err
+	}
 }
 
 func (a *Agent) toolMarketSnapshot(rawInput string) (string, bool) {
@@ -375,7 +432,7 @@ func (a *Agent) toolMarketSnapshot(rawInput string) (string, bool) {
 	return jsonResult(snapshot)
 }
 
-func (a *Agent) toolSweepBacktest(rawInput string) (string, bool) {
+func (a *Agent) toolSweepBacktest(ctx context.Context, rawInput string) (string, bool) {
 	var in struct {
 		StrategyID     int       `json:"strategy_id"`
 		RSITimeframes  []string  `json:"rsi_timeframes"`
@@ -457,7 +514,7 @@ func (a *Agent) toolSweepBacktest(rawInput string) (string, bool) {
 					s.ProfitTarget = pf
 					s.BuyIntervalSeconds = itv
 					s.CronExpression = ""
-					res, err := backtest.Run(backtest.Config{
+					res, err := backtest.RunContext(ctx, backtest.Config{
 						Pair: a.pair, Strategy: s, PriceTimeframe: priceTF,
 						FeeRate: feeRate, Precision: precision, StartMs: startMs, EndMs: endMs,
 					}, candlesByTF)
@@ -487,7 +544,7 @@ func (a *Agent) toolSweepBacktest(rawInput string) (string, bool) {
 	return b.String(), false
 }
 
-func (a *Agent) toolRunBacktest(rawInput string) (string, bool) {
+func (a *Agent) toolRunBacktest(ctx context.Context, rawInput string) (string, bool) {
 	var in struct {
 		StrategyID          int      `json:"strategy_id"`
 		RSITimeframe        *string  `json:"rsi_timeframe"`
@@ -560,7 +617,7 @@ func (a *Agent) toolRunBacktest(rawInput string) (string, bool) {
 		StartMs:        parseDay(in.From, false),
 		EndMs:          parseDay(in.To, true),
 	}
-	res, err := backtest.Run(cfg, candlesByTF)
+	res, err := backtest.RunContext(ctx, cfg, candlesByTF)
 	if err != nil {
 		return fmt.Sprintf("échec du backtest : %v", err), true
 	}

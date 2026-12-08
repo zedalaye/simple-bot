@@ -1,6 +1,7 @@
 package backtest
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -82,6 +83,19 @@ type simCycle struct {
 // ne peut se remplir qu'à partir du tick i+1, via le bas/haut des bougies
 // suivantes — comme un ordre limite qui attend que le marché vienne le toucher.
 func Run(cfg Config, candlesByTF map[string][]database.Candle) (Result, error) {
+	return RunContext(context.Background(), cfg, candlesByTF)
+}
+
+// ctxCheckEvery : fréquence (en bougies) de la vérification d'annulation dans
+// RunContext — assez rare pour ne rien coûter, assez fréquente pour réagir vite.
+const ctxCheckEvery = 1024
+
+// RunContext est Run avec annulation : la simulation s'interrompt et renvoie
+// ctx.Err() dès que le contexte est annulé (ex. client HTTP déconnecté).
+func RunContext(ctx context.Context, cfg Config, candlesByTF map[string][]database.Candle) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	// Les algorithmes journalisent via le logger global ; en contexte hors-ligne
 	// (tests, embarqué) il peut ne pas être initialisé -> on le coupe au niveau
 	// error pour éviter tout nil deref et tout bruit.
@@ -113,7 +127,7 @@ func Run(cfg Config, candlesByTF map[string][]database.Candle) (Result, error) {
 		return Result{}, err
 	}
 
-	ctx := algorithms.TradingContext{
+	tctx := algorithms.TradingContext{
 		ExchangeName: "backtest",
 		Pair:         cfg.Pair,
 		Calculator:   calc,
@@ -136,6 +150,11 @@ func Run(cfg Config, candlesByTF map[string][]database.Candle) (Result, error) {
 	)
 
 	for i := range price {
+		if i%ctxCheckEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
+		}
 		c := price[i]
 		closeMs := c.Timestamp + dur
 		if cfg.StartMs > 0 && closeMs < cfg.StartMs {
@@ -150,7 +169,7 @@ func Run(cfg Config, candlesByTF map[string][]database.Candle) (Result, error) {
 		lastMs = closeMs
 		lastClose = c.ClosePrice
 		calc.SetNow(closeMs)
-		ctx.CurrentPrice = c.ClosePrice
+		tctx.CurrentPrice = c.ClosePrice
 
 		// 1) Remplissage des ordres posés AUX TICKS PRÉCÉDENTS.
 		kept := open[:0]
@@ -207,7 +226,7 @@ func Run(cfg Config, candlesByTF map[string][]database.Candle) (Result, error) {
 				cy.maxPrice = c.HighPrice
 			}
 			dbCycle := database.Cycle{ID: cy.id, TargetPrice: cy.target, MaxPrice: cy.maxPrice}
-			sig, err := algo.ShouldSell(ctx, dbCycle, cfg.Strategy)
+			sig, err := algo.ShouldSell(tctx, dbCycle, cfg.Strategy)
 			if err == nil && sig.ShouldSell {
 				cy.sellPlaced = true
 				cy.sellLimit = sig.LimitPrice
@@ -230,7 +249,7 @@ func Run(cfg Config, candlesByTF map[string][]database.Candle) (Result, error) {
 			}
 			withinCap := cfg.Strategy.MaxConcurrentCycles <= 0 || active < cfg.Strategy.MaxConcurrentCycles
 			if withinCap {
-				sig, err := algo.ShouldBuy(ctx, cfg.Strategy)
+				sig, err := algo.ShouldBuy(tctx, cfg.Strategy)
 				if err == nil && sig.ShouldBuy {
 					nextID++
 					open = append(open, &simCycle{
