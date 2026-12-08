@@ -279,6 +279,46 @@ async function refreshPushButton() {
   btn.dataset.subscribed = sub ? '1' : '';
 }
 
+function sameBytes(a, b) {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+// syncPushSubscription renvoie au relay l'abonnement que le navigateur détient,
+// à chaque ouverture de l'application.
+//
+// Le navigateur garde son abonnement quoi qu'il arrive au relay : sans ce renvoi,
+// un relay qui a perdu le sien (volume effacé, première mise en place de la
+// persistance) laisserait le téléphone muet tout en affichant « Notifications
+// activées ». Si le relay a changé de paire VAPID, l'ancien abonnement est
+// inutilisable : on en prend un nouveau, sans redemander la permission, déjà
+// accordée. Le relay ignore un renvoi inchangé.
+async function syncPushSubscription() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  if (Notification.permission !== 'granted') return;
+
+  try {
+    const reg = await readyWorker();
+    let sub = await reg.pushManager.getSubscription();
+    // Pas d'abonnement : notifications jamais activées, ou désactivées exprès.
+    if (!sub) return;
+
+    const { key } = await api('/api/push/key');
+    const serverKey = urlBase64ToUint8Array(key);
+    const subKey = sub.options && sub.options.applicationServerKey;
+    if (subKey && !sameBytes(new Uint8Array(subKey), serverKey)) {
+      await sub.unsubscribe();
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: serverKey,
+      });
+    }
+    await api('/api/push/subscribe', { method: 'POST', body: JSON.stringify(sub) });
+  } catch (err) {
+    // Sans conséquence immédiate : le prochain lancement réessaiera.
+    console.warn('abonnement push non resynchronisé', err);
+  }
+}
+
 async function togglePush() {
   const btn = document.getElementById('push-toggle');
   const note = document.getElementById('action-note');
@@ -358,6 +398,8 @@ async function start() {
   showView(viewFromHash());
   await refresh();
   await refreshPushButton();
+  // En arrière-plan : la supervision ne doit pas attendre le service de push.
+  syncPushSubscription();
   timer = setInterval(refresh, REFRESH_MS);
 }
 

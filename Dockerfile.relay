@@ -43,6 +43,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -ldflags "-s -w -X bot/internal/version.Version=${VERSION}" \
         -o /out/relay ./cmd/relay
 
+# Dossier de données (abonnements push), monté en volume par Compose. Une image
+# scratch n'a pas de mkdir : on le prépare ici, et c'est la copie ci-dessous qui
+# lui donne son propriétaire. Docker initialise un volume nommé vide avec le
+# contenu et les droits du dossier de l'image : sans ce chown, le relay (non
+# root) ne pourrait pas y écrire.
+RUN mkdir -p /out/data
+
 ## Run environment : le binaire, et rien d'autre.
 FROM scratch
 
@@ -52,6 +59,8 @@ COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
 ENV TZ=Europe/Paris
 
 COPY --from=build /out/relay /relay
+COPY --from=build --chown=65534:65534 /out/data /data
+ENV RELAY_DATA_DIR=/data
 
 # Aucun utilisateur n'existe dans une image scratch : on force un UID non root.
 USER 65534:65534

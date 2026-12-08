@@ -20,7 +20,12 @@
 #   RELAY_INGEST_TOKEN — présenté par le bot (= RELAY_TOKEN dans son .env)
 #   RELAY_API_TOKEN    — présenté par l'application mobile
 #   VAPID_*            — identité du relay auprès du service de push
-#                        (générer la paire avec « relay -genvapid »)
+#                        (générer la paire avec « relay -genvapid »). Elle doit
+#                        rester la même d'un déploiement à l'autre : chaque
+#                        abonnement des téléphones y est lié.
+#
+# Les abonnements push vivent dans le volume nommé relay-data : « down » le
+# conserve, seul « down -v » (ou docker volume rm) l'efface.
 
 name: simple-bot-relay
 
@@ -37,11 +42,16 @@ services:
     # et journalise un « pull access denied » avant de se rabattre sur le build.
     pull_policy: build
     restart: unless-stopped
+    volumes:
+      # Abonnements push : sans volume, chaque redéploiement les oubliait alors
+      # que le téléphone se croyait toujours abonné.
+      - relay-data:/data
     ports:
       # PORT est fourni par Hatchbox ; 9000 est le port d'écoute du relay.
       - "127.0.0.1:${PORT:-9000}:9000"
     environment:
       RELAY_ADDR: ":9000"
+      RELAY_DATA_DIR: /data
       RELAY_INGEST_TOKEN: "${RELAY_INGEST_TOKEN:?RELAY_INGEST_TOKEN est requis}"
       RELAY_API_TOKEN: "${RELAY_API_TOKEN:?RELAY_API_TOKEN est requis}"
       VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
@@ -54,3 +64,6 @@ services:
       # manqués sans fausse alerte.
       RELAY_SILENCE_MINUTES: "${RELAY_SILENCE_MINUTES:-5}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
+
+volumes:
+  relay-data:
