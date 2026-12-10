@@ -3,7 +3,7 @@
 # https://github.com/tonistiigi/xx
 
 # Versions épinglées : GO_VERSION doit rester alignée sur mise.toml (vérifié en CI).
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 # golang ne publie ses images que par branche Alpine (alpine3.24) : le builder suit
 # la branche, l'image finale est épinglée au correctif exact (même branche).
 ARG ALPINE_BRANCH=3.24

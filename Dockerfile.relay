@@ -11,7 +11,7 @@
 # d'exchange : elle ne manipule que ce que le bot lui pousse.
 
 # Versions épinglées : GO_VERSION doit rester alignée sur mise.toml (vérifié en CI).
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG ALPINE_VERSION=3.24
 
 ## Builder environment

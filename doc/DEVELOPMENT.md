@@ -6,7 +6,7 @@ This guide covers the development setup, coding standards, testing practices, an
 
 ### Prerequisites
 
-- **Go 1.27.4** (exact version pinned in `mise.toml`): [Download here](https://go.dev/dl/)
+- **Go 1.27.5** (exact version pinned in `mise.toml`): [Download here](https://go.dev/dl/)
 - **Git**: Version control
 - **SQLite 3**: Database engine (usually pre-installed)
 - **Make**: Build automation (usually pre-installed)
