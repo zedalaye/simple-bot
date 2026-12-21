@@ -47,10 +47,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     make release VERSION=${VERSION}
 
 ## Run environment
-FROM alpine:${ALPINE_VERSION}
+FROM alpine:${ALPINE_VERSION} AS runtime
 
-# To check the architecture of built binaries
-RUN apk add --no-cache --update file tzdata
+# apk upgrade : correctifs publiés dans la série Alpine depuis l'image de base.
+# Le cache Docker figerait cette couche : « make build-image » reconstruit toujours
+# l'étape « runtime » (--no-cache-filter).
+# file : to check the architecture of built binaries
+RUN apk upgrade --no-cache && apk add --no-cache file tzdata
 ENV TZ=Europe/Paris
 
 WORKDIR /app

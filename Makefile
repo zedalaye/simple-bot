@@ -35,7 +35,7 @@ build-relay:
 # Construction de l'image docker (précédée des vérifications dépendances + vulnérabilités)
 # deps-check est informatif (liste les MAJ dispo, ne bloque pas) ; deps-verify et vulncheck sont bloquants
 build-image: deps-check deps-verify vulncheck
-	docker build --pull --platform ${PLATFORMS} \
+	docker build --pull --no-cache-filter runtime --platform ${PLATFORMS} \
 		--build-arg VERSION=$(VERSION) \
 		-t ${DOCKER_IMAGE}:$(VERSION) \
 		-t ${DOCKER_IMAGE}:latest \
