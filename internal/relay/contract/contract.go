@@ -115,8 +115,8 @@ type Command struct {
 
 // Actions acceptées par le bot. Toute autre valeur est refusée.
 //
-// Cette liste est délibérément limitée à ce qui n'engage pas d'argent : le bot
-// n'a aucun code pour exécuter un achat sur commande distante, si bien qu'un
+// Cette liste est délibérément limitée à ce qui n'engage pas d'argent : le client
+// du bot n'exécute rien d'autre et ne suit aucune redirection, si bien qu'un
 // relay compromis ne peut pas en déclencher un.
 const (
 	ActionPause  = "pause"

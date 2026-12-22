@@ -43,6 +43,10 @@ const eventAttempts = 3
 // deux ticks.
 const executedHistory = 256
 
+// maxReplyBytes borne la réponse lue : quelques commandes tiennent en moins d'un
+// kilo-octet, et un relay compromis ne doit pas pouvoir épuiser la mémoire du bot.
+const maxReplyBytes = 64 << 10
+
 // Config paramètre le client. URL vide = relay désactivé.
 type Config struct {
 	URL             string        // base du relay, ex. https://relay.example.com
@@ -75,9 +79,17 @@ type Client struct {
 // il ne permet volontairement aucune opération engageant de l'argent.
 func New(cfg Config, src dashboard.Source) *Client {
 	return &Client{
-		cfg:          cfg,
-		src:          src,
-		http:         &http.Client{Timeout: 10 * time.Second},
+		cfg: cfg,
+		src: src,
+		http: &http.Client{
+			Timeout: 10 * time.Second,
+			// Aucune redirection : une 307 ferait rejouer le POST par le bot vers une
+			// adresse choisie par le relay, y compris sur le réseau interne. Elle est
+			// rendue telle quelle à post(), qui la traite comme un échec.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		retryBackoff: time.Second,
 		executed:     make(map[string]bool),
 	}
@@ -230,9 +242,9 @@ func buildPortfolio(bal dashboard.BalanceSnapshot) *contract.Portfolio {
 
 // runCommands exécute les commandes reçues et prépare leurs acquittements.
 //
-// Seules pause et resume sont acceptées. Cette liste blanche est la garantie
-// qu'un relay compromis ne peut pas déclencher d'opération engageant de
-// l'argent : le bot n'a tout simplement aucun code pour l'exécuter.
+// Seules pause et resume sont acceptées. Avec le refus des redirections (cf. New),
+// cette liste blanche garantit qu'un relay compromis ne peut pas déclencher
+// d'opération engageant de l'argent.
 func (c *Client) runCommands(cmds []contract.Command) {
 	for _, cmd := range cmds {
 		if cmd.ID == "" {
@@ -352,7 +364,14 @@ func (c *Client) post(path string, payload any, out any) error {
 	if out == nil {
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReplyBytes+1))
+	if err != nil {
+		return fmt.Errorf("relay: réponse de %s interrompue : %w", path, err)
+	}
+	if len(data) > maxReplyBytes {
+		return fmt.Errorf("relay: réponse de %s refusée : plus de %d octets", path, maxReplyBytes)
+	}
+	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("relay: réponse de %s illisible : %w", path, err)
 	}
 	return nil
