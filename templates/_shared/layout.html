@@ -163,6 +163,16 @@
     </div>
 </nav>
 
+<!-- État de pause : rendu par le serveur, puis suivi par updateBotStatus -->
+<div class="container">
+    <div id="pause-banner" class="alert alert-warning mt-3 mb-0" role="status"{{if ne .pause "paused"}} hidden{{end}}>
+        <i class="bi bi-pause-circle-fill me-2"></i><strong>Bot en pause</strong> : aucun nouvel achat, aucune nouvelle vente. Reprise depuis le relais ou Telegram.
+    </div>
+    <div id="pause-unknown" class="alert alert-secondary mt-3 mb-0" role="status"{{if ne .pause "unknown"}} hidden{{end}}>
+        <i class="bi bi-question-circle me-2"></i>État de pause illisible : le bot est peut-être en pause.
+    </div>
+</div>
+
 <main class="container my-4">
     {{template "content" .}}
 </main>
@@ -181,6 +191,16 @@
     updateTime();
     setInterval(updateTime, 1000);
 
+    // État de pause ("paused", "running" ou "unknown") : bandeau et boutons d'achat.
+    let pauseState = '{{.pause}}';
+    function setPauseState(state) {
+        if (!state || state === pauseState) return;
+        pauseState = state;
+        document.getElementById('pause-banner').hidden = state !== 'paused';
+        document.getElementById('pause-unknown').hidden = state !== 'unknown';
+        document.querySelectorAll('[data-disabled-when-paused]').forEach(b => { b.disabled = state === 'paused'; });
+    }
+
     // Fonction pour mettre à jour le statut du bot
     async function updateBotStatus() {
         const statusElement = document.getElementById('bot-status');
@@ -193,6 +213,7 @@
                 return;
             }
             const data = await response.json();
+            setPauseState(data.pause);
             
             // Enlever toutes les classes de statut
             statusElement.classList.remove('online', 'offline', 'unknown');

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,18 +35,26 @@ func (nopWriter) Write(p []byte) (int, error) { return len(p), nil }
 type webUI struct {
 	handler http.Handler
 	db      *database.DB
+	dbPath  string
 	buys    atomic.Int32
 	// lastRequestID : identifiant de la dernière demande d'achat reçue par le bot.
 	lastRequestID atomic.Value
+	// buyRefusal : message par lequel le bot refuse les achats ("" = il accepte).
+	buyRefusal string
 }
 
 func newWebUI(t *testing.T, password string) *webUI {
 	t.Helper()
-	ui := &webUI{}
+	ui := &webUI{dbPath: filepath.Join(t.TempDir(), "bot.db")}
 	fakeBot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/buy" {
 			ui.buys.Add(1)
 			ui.lastRequestID.Store(r.Header.Get("Idempotency-Key"))
+			if ui.buyRefusal != "" {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "buy failed", "message": ui.buyRefusal})
+				return
+			}
 		}
 		_, _ = w.Write([]byte(`{"status":"success","message":"posé"}`))
 	}))
@@ -56,7 +65,7 @@ func newWebUI(t *testing.T, password string) *webUI {
 	t.Setenv("WEBUI_PASSWORD", password)
 	t.Setenv("ANTHROPIC_API_KEY", "")
 
-	db, err := database.NewDB(filepath.Join(t.TempDir(), "bot.db"))
+	db, err := database.NewDB(ui.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

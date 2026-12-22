@@ -329,7 +329,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Page d'erreur générique
 	handleError := func(c *gin.Context, title, active, errMsg string) {
-		renderPage(c, http.StatusInternalServerError, "error_index", gin.H{
+		renderPage(c, db, http.StatusInternalServerError, "error_index", gin.H{
 			"title":    makeTitle(exchangeName, title),
 			"exchange": exchangeName,
 			"active":   active,
@@ -345,7 +345,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			return
 		}
 
-		renderPage(c, http.StatusOK, "dashboard_index", gin.H{
+		renderPage(c, db, http.StatusOK, "dashboard_index", gin.H{
 			"title":       makeTitle(exchangeName, "Dashboard"),
 			"exchange":    exchangeName,
 			"active":      "dashboard",
@@ -368,7 +368,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			handleError(c, "Erreur - Ordres", "orders", "Failed to get orders: "+err.Error())
 			return
 		}
-		renderPage(c, http.StatusOK, "orders_index", gin.H{
+		renderPage(c, db, http.StatusOK, "orders_index", gin.H{
 			"title":      makeTitle(exchangeName, pageTitle),
 			"exchange":   exchangeName,
 			"active":     "orders",
@@ -399,7 +399,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			handleError(c, "Erreur - Cycles", "cycles", "Failed to get cycles: "+err.Error())
 			return
 		}
-		renderPage(c, http.StatusOK, "cycles_index", gin.H{
+		renderPage(c, db, http.StatusOK, "cycles_index", gin.H{
 			"title":      makeTitle(exchangeName, titleSuffix),
 			"exchange":   exchangeName,
 			"active":     "cycles",
@@ -439,7 +439,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			return
 		}
 
-		renderPage(c, http.StatusOK, "strategies_index", gin.H{
+		renderPage(c, db, http.StatusOK, "strategies_index", gin.H{
 			"title":      makeTitle(exchangeName, "Stratégies"),
 			"exchange":   exchangeName,
 			"active":     "strategies",
@@ -449,7 +449,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Create new strategy form
 	router.GET("/strategies/new", func(c *gin.Context) {
-		renderPage(c, http.StatusOK, "strategies_new", gin.H{
+		renderPage(c, db, http.StatusOK, "strategies_new", gin.H{
 			"title":       makeTitle(exchangeName, "Nouvelle Stratégie"),
 			"exchange":    exchangeName,
 			"active":      "strategies",
@@ -629,7 +629,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			return
 		}
 
-		renderPage(c, http.StatusOK, "strategies_edit", gin.H{
+		renderPage(c, db, http.StatusOK, "strategies_edit", gin.H{
 			"title":       makeTitle(exchangeName, "Modifier Stratégie"),
 			"exchange":    exchangeName,
 			"active":      "strategies",
@@ -851,7 +851,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Vue des logs (le webui lit le fichier LOG_FILE écrit par le bot, partagé via le volume db/)
 	router.GET("/logs", func(c *gin.Context) {
-		renderPage(c, http.StatusOK, "logs_index", gin.H{
+		renderPage(c, db, http.StatusOK, "logs_index", gin.H{
 			"title":      makeTitle(exchangeName, "Logs"),
 			"exchange":   exchangeName,
 			"active":     "logs",
@@ -861,7 +861,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Assistant IA : page de chat conseiller (analyse + backtest via Claude)
 	router.GET("/chat", func(c *gin.Context) {
-		renderPage(c, http.StatusOK, "chat_index", gin.H{
+		renderPage(c, db, http.StatusOK, "chat_index", gin.H{
 			"title":     makeTitle(exchangeName, "Assistant"),
 			"exchange":  exchangeName,
 			"active":    "chat",
@@ -1184,11 +1184,14 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 		// Bot Status API
 		api.GET("/bot/status", func(c *gin.Context) {
+			// Lu en base : reste exact quand le bot ne répond pas.
+			pause := readPause(db)
 			if botClient == nil {
 				c.JSON(http.StatusOK, gin.H{
 					"status":    "unknown",
 					"message":   "Bot client not configured",
 					"timestamp": time.Now().Format(time.RFC3339),
+					"pause":     pause,
 				})
 				return
 			}
@@ -1199,6 +1202,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 					"status":    "offline",
 					"message":   err.Error(),
 					"timestamp": time.Now().Format(time.RFC3339),
+					"pause":     pause,
 				})
 				return
 			}
@@ -1207,6 +1211,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 				"status":    "online",
 				"message":   "Bot is running normally",
 				"timestamp": time.Now().Format(time.RFC3339),
+				"pause":     pause,
 			})
 		})
 	}

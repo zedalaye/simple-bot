@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 
+	"bot/internal/core/database"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -54,8 +56,10 @@ func newNonce() string {
 	return base64.StdEncoding.EncodeToString(b[:])
 }
 
-// renderPage rend un gabarit en lui fournissant le nonce de la CSP (cf. securityHeaders).
-func renderPage(c *gin.Context, status int, name string, data gin.H) {
+// renderPage rend un gabarit en lui fournissant ce dont le layout a besoin partout : le
+// nonce de la CSP (cf. securityHeaders) et l'état de pause du bot.
+func renderPage(c *gin.Context, db *database.DB, status int, name string, data gin.H) {
 	data["nonce"] = c.GetString(nonceKey)
+	data["pause"] = readPause(db)
 	c.HTML(status, name, data)
 }

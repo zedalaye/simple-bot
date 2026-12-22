@@ -4,7 +4,7 @@
         <i class="bi bi-speedometer2 me-2"></i>Dashboard
     </h1>
     <div class="d-flex gap-2">
-        <button id="manual-buy-btn" type="button" class="btn btn-success">
+        <button id="manual-buy-btn" type="button" class="btn btn-success" data-disabled-when-paused{{if eq .pause "paused"}} disabled{{end}}>
             <i class="bi bi-cart-plus me-1"></i>Acheter
         </button>
         <a href="/" class="btn btn-outline-primary">
@@ -184,7 +184,7 @@ const ALL_TIMEFRAMES = [
         } catch (e) {
             showResult('danger', 'Réponse non reçue (' + e.message + '). Recliquer renvoie la même demande, sans second achat.');
         } finally {
-            btn.disabled = false;
+            btn.disabled = pauseState === 'paused'; // suivi par le layout
             btn.innerHTML = original;
         }
     });
