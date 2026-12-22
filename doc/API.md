@@ -5,21 +5,25 @@ The Simple Trading Bot provides a comprehensive REST API for monitoring, managem
 ## 🌐 Base Configuration
 
 - **Base URL**: `http://localhost:8080` (configurable via `--port`)
-- **Authentication**: Token-based via `BOT_RELOAD_TOKEN` environment variable
+- **Authentication**: Password set by the `WEBUI_PASSWORD` environment variable
 - **Content Type**: JSON for requests and responses
-- **CORS**: Enabled for web dashboard access
+- **CORS**: Not enabled; writes coming from another origin are refused
 
 ## 🔐 Authentication
 
-Include the reload token in the `Authorization` header:
+Every route requires authentication. Browsers log in on `/login` and get a session cookie. Scripts
+send the web UI password in the `Authorization` header:
 
 ```
-Authorization: Bearer <BOT_RELOAD_TOKEN>
+Authorization: Bearer <WEBUI_PASSWORD>
 ```
+
+Without it the API answers `401`. After 10 wrong passwords in a minute, further attempts are refused
+until the minute is over. If `WEBUI_PASSWORD` is not set, every route answers `503`.
 
 **Example:**
 ```bash
-curl -H "Authorization: Bearer your-token-here" \
+curl -H "Authorization: Bearer $WEBUI_PASSWORD" \
      http://localhost:8080/api/strategies
 ```
 
@@ -366,18 +370,8 @@ Check system health and connectivity.
 
 ### Reload Configuration
 
-**POST** `/api/reload`
-
-Reload configuration and restart strategies (requires authentication).
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Configuration reloaded successfully",
-  "restarted_strategies": 3
-}
-```
+There is no reload route on the web UI: it asks the bot to reload after each strategy change, through
+the bot's internal API (`POST /reload` on port 9090, `Authorization: Bearer <BOT_RELOAD_TOKEN>`).
 
 ## 📋 Error Handling
 
@@ -421,7 +415,7 @@ The web interface provides a user-friendly dashboard at the root URL (`/`):
 
 ```bash
 # Get all pending orders
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $WEBUI_PASSWORD" \
      "http://localhost:8080/api/orders?status=pending"
 ```
 
@@ -429,7 +423,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 ```bash
 curl -X POST \
-     -H "Authorization: Bearer $TOKEN" \
+     -H "Authorization: Bearer $WEBUI_PASSWORD" \
      -H "Content-Type: application/json" \
      -d '{
        "name": "BTC RSI Strategy",
@@ -444,11 +438,11 @@ curl -X POST \
 
 ```bash
 # Get overall statistics
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $WEBUI_PASSWORD" \
      http://localhost:8080/api/stats
 
 # Get monthly profit breakdown
-curl -H "Authorization: Bearer $TOKEN" \
+curl -H "Authorization: Bearer $WEBUI_PASSWORD" \
      "http://localhost:8080/api/stats/profit?period=month"
 ```
 

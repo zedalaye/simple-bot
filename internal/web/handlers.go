@@ -1228,6 +1228,9 @@ func SetupServer(exchangeName, tradingPair string, db *database.DB, rootDir, log
 	router.Use(gin.Recovery())
 	router.Use(securityHeaders())
 
+	// Avant toute route : pages, API et fichiers statiques sont tous fermés.
+	newAuthenticator(exchangeName).register(router)
+
 	router.HTMLRender = createRenderer(rootDir)
 
 	// Servir les fichiers statiques si nécessaire

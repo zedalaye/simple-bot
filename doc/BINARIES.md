@@ -94,8 +94,12 @@ make build-image
 - `GET /` - Web dashboard
 
 **Security:**
-- API token authentication required for modifications
-- Configurable via `BOT_RELOAD_TOKEN` environment variable
+- Every page and API route requires the `WEBUI_PASSWORD` password: login form in the browser,
+  `Authorization: Bearer <WEBUI_PASSWORD>` for scripts
+- Without `WEBUI_PASSWORD` (12 characters minimum), the web UI answers 503 to everything
+- Writes coming from another site, or through an unknown public host name, are refused; list
+  legitimate public names in `WEBUI_ALLOWED_HOSTS`
+- `BOT_RELOAD_TOKEN` only protects the bot's internal API, which the web UI calls
 
 ## 🛠️ Administration & Management
 
@@ -271,7 +275,9 @@ storage/{exchange}/
 
 **Common:**
 - `CUSTOMER_ID` - Your Cryptomancien Premium Customer Id
-- `BOT_RELOAD_TOKEN` - API authentication token
+- `BOT_RELOAD_TOKEN` - Token of the bot's internal API (web UI → bot)
+- `WEBUI_PASSWORD` - Web UI password (instance `.env`); empty = web UI closed
+- `WEBUI_ALLOWED_HOSTS` - Public host names of the web UI, comma-separated (optional)
 
 **OKX** (European account, my.okx.com):
 - `OKX_API_KEY` - OKX API key (Trade permission only, no withdrawal)

@@ -158,10 +158,18 @@ You will need a reload token to enable bot configuration updates from the Web UI
 
 ```bash
 $ ruby -r securerandom -e 'puts "BOT_RELOAD_TOKEN=#{SecureRandom.hex(20)}"'
-BOT_RELOAD_TOKEN=888067c25c6d1f97a48f5e8e4820546e9a449a1a
+BOT_RELOAD_TOKEN=<40 hexadecimal characters>
 ```
 
 Put it in `storage/.env` to share it across instances, or in each instance's `.env`.
+
+The web UI can place real orders, so it is protected by a password. Without it, the web UI refuses
+every request (the trading bot itself keeps running normally). Generate one and put it in each
+instance's `.env`, i.e. `storage/<exchange>/.env`:
+
+```bash
+$ echo "WEBUI_PASSWORD=$(openssl rand -hex 16)"
+```
 
 ### For OKX
 

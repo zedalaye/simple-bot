@@ -154,6 +154,11 @@
                 <i class="bi bi-clock me-1"></i>
                 <span id="current-time"></span>
             </span>
+            <form method="POST" action="/logout" class="ms-3">
+                <button type="submit" class="btn btn-outline-light btn-sm" title="Se déconnecter">
+                    <i class="bi bi-box-arrow-right"></i>
+                </button>
+            </form>
         </div>
     </div>
 </nav>
@@ -183,6 +188,10 @@
         
         try {
             const response = await fetch('/api/bot/status');
+            if (response.status === 401) { // session expirée ou WebUI redémarrée
+                window.location.href = '/login';
+                return;
+            }
             const data = await response.json();
             
             // Enlever toutes les classes de statut

@@ -63,6 +63,9 @@ git diff --stat <previous> HEAD -- docker-compose.yml simple-bot
 scp docker-compose.yml simple-bot <server>:<bot-directory>/
 ```
 
+The web UI needs `WEBUI_PASSWORD` in `storage/<instance>/.env` on the server; without it, it answers
+503 to every request (the bot itself is not affected).
+
 Then, on the server, from the bot directory:
 
 ```bash

@@ -234,10 +234,13 @@ services:
 
 ## 🔒 Security Considerations
 
-- **API Keys**: Encrypted storage in environment files
+- **API Keys**: Plain text in the instance's `.env` file, never stored in the database
 - **Database**: Local SQLite with file system permissions
-- **Network**: HTTPS for web interface, secure exchange connections
-- **Access Control**: API token authentication for web endpoints
+- **Network**: The web interface is served over plain HTTP, for a trusted local network only: never
+  expose its port to the internet. Exchange connections use HTTPS
+- **Web UI access**: Single password (`WEBUI_PASSWORD`) on every page and API route, HttpOnly
+  session cookie, origin and host checks on writes. Without the variable, the web UI stays closed
+- **Bot internal API** (port 9090, Docker network only): Bearer token (`BOT_RELOAD_TOKEN`)
 
 ## 📊 Monitoring & Observability
 

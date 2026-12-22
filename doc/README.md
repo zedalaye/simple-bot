@@ -31,7 +31,7 @@ make
 ### Configuration
 Create exchange-specific directories under `storage/` (copy `.env.example` as a starting point):
 ```
-storage/okx/.env           # OKX config + API keys
+storage/okx/.env           # OKX config + API keys + WEBUI_PASSWORD
 storage/.env               # Common secrets (BOT_RELOAD_TOKEN, CUSTOMER_ID)
 storage/.env.tg            # Common Telegram notifications using BotFather instance
 ```
