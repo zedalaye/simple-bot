@@ -24,13 +24,24 @@ var healthClient = &http.Client{Timeout: 10 * time.Second}
 // éviter le spam quand une même erreur se répète à chaque tick.
 const errorAlertCooldown = 30 * time.Minute
 
+// Erreurs que doit renvoyer une implémentation d'Exchange (cf. scheduler.placeOrder).
+var (
+	ErrOrderRejected = scheduler.ErrOrderRejected
+	ErrOrderNotFound = scheduler.ErrOrderNotFound
+)
+
 type Exchange interface {
 	GetMarket(pair string) Market
 	GetMarketsList() []Market
 	FetchBalance() (map[string]Balance, error)
-	PlaceLimitBuyOrder(pair string, amount float64, price float64) (Order, error)
-	PlaceLimitSellOrder(pair string, amount float64, price float64) (Order, error)
+	// clientOrderID identifie l'ordre avant même que l'exchange lui donne un id. Une
+	// erreur ErrOrderRejected établit que l'ordre n'existe pas ; avec toute autre erreur,
+	// son sort est inconnu et se vérifie par FetchOrderByClientID.
+	PlaceLimitBuyOrder(pair string, amount float64, price float64, clientOrderID string) (Order, error)
+	PlaceLimitSellOrder(pair string, amount float64, price float64, clientOrderID string) (Order, error)
 	FetchOrder(id string, symbol string) (Order, error)
+	// FetchOrderByClientID renvoie ErrOrderNotFound si l'exchange ne connaît pas l'ordre.
+	FetchOrderByClientID(clientOrderID string, symbol string) (Order, error)
 	CancelOrder(id string, symbol string) (Order, error)
 	GetPrice(pair string) (float64, error)
 	FetchCandles(pair string, timeframe string, since *int64, limit int64) ([]Candle, error)
@@ -103,7 +114,9 @@ type Bot struct {
 	Calculator        *market.Calculator
 	algorithmRegistry *algorithms.AlgorithmRegistry
 	strategyScheduler *scheduler.StrategyScheduler
-	done              chan bool
+	// tradeGate sérialise les ordres ; partagé par les planificateurs successifs.
+	tradeGate *scheduler.TradeGate
+	done      chan bool
 	// paused suspend le déclenchement de nouvelles stratégies (achats et ventes).
 	// La surveillance des ordres et le suivi du prix max continuent de tourner.
 	paused atomic.Bool
@@ -140,6 +153,17 @@ func (b *Bot) emit(e notify.Event) {
 	}
 }
 
+// alertOrder prévient qu'un ordre est au sort inconnu, puis de son issue. En tâche de
+// fond : l'appelant tient le verrou des ordres, un canal lent ne doit pas le retenir.
+func (b *Bot) alertOrder(title, text string) {
+	go b.emit(notify.Event{
+		Kind:  notify.KindOrderDoubt,
+		Level: notify.LevelError,
+		Title: title,
+		Text:  text,
+	})
+}
+
 func NewBot(config config.BotConfig, db *database.DB, exchange Exchange) (*Bot, error) {
 	bot := &Bot{
 		Config:   config,
@@ -148,6 +172,7 @@ func NewBot(config config.BotConfig, db *database.DB, exchange Exchange) (*Bot, 
 		done:     make(chan bool),
 		notifier: notify.Nop(),
 	}
+	bot.tradeGate = scheduler.NewTradeGate(bot.alertOrder)
 
 	if err := bot.initializeMarketPrecision(); err != nil {
 		return nil, err
@@ -162,7 +187,7 @@ func NewBot(config config.BotConfig, db *database.DB, exchange Exchange) (*Bot, 
 	bot.algorithmRegistry = algorithms.NewAlgorithmRegistry()
 	logger.Infof("[%s] Algorithm registry initialized with %d algorithms", config.ExchangeName, len(bot.algorithmRegistry.List()))
 
-	strategyScheduler, err := scheduler.NewStrategyScheduler(config.ExchangeName, config.Pair, db, &bot.market, bot.marketCollector, bot.Calculator, bot.algorithmRegistry, bot)
+	strategyScheduler, err := scheduler.NewStrategyScheduler(config.ExchangeName, config.Pair, db, &bot.market, bot.marketCollector, bot.Calculator, bot.algorithmRegistry, bot, bot.tradeGate)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create strategy scheduler: %w", err)
 	}
@@ -522,20 +547,7 @@ func (b *Bot) executeBuyStrategies() {
 			continue
 		}
 
-		interval := time.Duration(strategy.BuyIntervalSeconds) * time.Second
-		lastBuy, err := b.db.GetLastBuyTime(strategy.ID)
-		if err != nil {
-			logger.Errorf("[%s] Failed to get last buy time for strategy %s: %v", b.Config.ExchangeName, strategy.Name, err)
-			continue
-		}
-		if lastBuy != nil {
-			if elapsed := time.Since(*lastBuy); elapsed < interval {
-				logger.Debugf("[%s] Strategy %s: cooldown actif, %s restant", b.Config.ExchangeName, strategy.Name, (interval - elapsed).Round(time.Second))
-				continue
-			}
-		}
-
-		logger.Infof("[%s] Executing periodic BUY strategy '%s' (intervalle %s)", b.Config.ExchangeName, strategy.Name, interval)
+		// Le délai minimum entre deux achats est vérifié par ExecuteBuyStrategy.
 		if err := strategyManager.ExecuteBuyStrategy(strategy); err != nil {
 			logger.Errorf("[%s] Failed to execute periodic buy strategy %s: %v", b.Config.ExchangeName, strategy.Name, err)
 		}
@@ -544,6 +556,11 @@ func (b *Bot) executeBuyStrategies() {
 
 func (b *Bot) handleOrderCheck() {
 	logger.Debug("Checking orders...")
+
+	// Même en pause : on ne fait que relire les ordres dont le sort est inconnu.
+	if err := b.strategyScheduler.GetStrategyManager().ReconcileOrders(); err != nil {
+		logger.Errorf("[%s] %v", b.Config.ExchangeName, err)
+	}
 
 	pendingOrders, err := b.db.GetPendingOrders()
 	if err != nil {
@@ -849,7 +866,8 @@ func (b *Bot) ReloadStrategies() error {
 		b.marketCollector,
 		b.Calculator,
 		b.algorithmRegistry,
-		b)
+		b,
+		b.tradeGate)
 	if err != nil {
 		logger.Errorf("Failed to create new strategy scheduler: %v", err)
 		return err
@@ -1026,38 +1044,41 @@ func (b *Bot) FetchBalances() (map[string]api.BalanceAmounts, string, string, fl
 	return balances, b.market.BaseAsset, b.market.QuoteAsset, currentPrice, nil
 }
 
-func (b *Bot) PlaceLimitBuyOrder(pair string, amount float64, price float64) (scheduler.ExchangeOrder, error) {
+func (b *Bot) PlaceLimitBuyOrder(pair string, amount float64, price float64, clientOrderID string) (scheduler.ExchangeOrder, error) {
 	// Round according to market precision
 	amount = b.roundToPrecision(amount, b.market.Precision.Amount)
 	price = b.roundToPrecision(price, b.market.Precision.Price)
 
-	botOrder, err := b.exchange.PlaceLimitBuyOrder(pair, amount, price)
+	botOrder, err := b.exchange.PlaceLimitBuyOrder(pair, amount, price, clientOrderID)
 	if err != nil {
 		return scheduler.ExchangeOrder{}, err
 	}
 
-	return scheduler.ExchangeOrder{
-		Id:     botOrder.Id,
-		Price:  botOrder.Price,
-		Amount: botOrder.Amount,
-		Status: botOrder.Status,
-	}, nil
+	return toSchedulerOrder(botOrder), nil
 }
 
-func (b *Bot) PlaceLimitSellOrder(pair string, amount float64, price float64) (scheduler.ExchangeOrder, error) {
+func (b *Bot) PlaceLimitSellOrder(pair string, amount float64, price float64, clientOrderID string) (scheduler.ExchangeOrder, error) {
 	// Round according to market precision
 	amount = b.roundToPrecision(amount, b.market.Precision.Amount)
 	price = b.roundToPrecision(price, b.market.Precision.Price)
 
-	botOrder, err := b.exchange.PlaceLimitSellOrder(pair, amount, price)
+	botOrder, err := b.exchange.PlaceLimitSellOrder(pair, amount, price, clientOrderID)
 	if err != nil {
 		return scheduler.ExchangeOrder{}, err
 	}
 
-	return scheduler.ExchangeOrder{
-		Id:     botOrder.Id,
-		Price:  botOrder.Price,
-		Amount: botOrder.Amount,
-		Status: botOrder.Status,
-	}, nil
+	return toSchedulerOrder(botOrder), nil
+}
+
+// FetchOrderByClientID implémente scheduler.StrategyExchange.
+func (b *Bot) FetchOrderByClientID(clientOrderID string, pair string) (scheduler.ExchangeOrder, error) {
+	botOrder, err := b.exchange.FetchOrderByClientID(clientOrderID, pair)
+	if err != nil {
+		return scheduler.ExchangeOrder{}, err
+	}
+	return toSchedulerOrder(botOrder), nil
+}
+
+func toSchedulerOrder(o Order) scheduler.ExchangeOrder {
+	return scheduler.ExchangeOrder{Id: o.Id, Price: o.Price, Amount: o.Amount, Status: o.Status}
 }

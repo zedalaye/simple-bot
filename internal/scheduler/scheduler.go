@@ -29,7 +29,7 @@ type StrategyScheduler struct {
 }
 
 // NewStrategyScheduler creates a new strategy scheduler
-func NewStrategyScheduler(exchangeName, pair string, db *database.DB, market StrategyMarket, marketCollector *market.MarketDataCollector, calculator *market.Calculator, algorithmRegistry *algorithms.AlgorithmRegistry, exchange StrategyExchange) (*StrategyScheduler, error) {
+func NewStrategyScheduler(exchangeName, pair string, db *database.DB, market StrategyMarket, marketCollector *market.MarketDataCollector, calculator *market.Calculator, algorithmRegistry *algorithms.AlgorithmRegistry, exchange StrategyExchange, gate *TradeGate) (*StrategyScheduler, error) {
 	// Create the scheduler with options
 	s, err := gocron.NewScheduler(
 		gocron.WithLocation(time.Local),
@@ -41,7 +41,7 @@ func NewStrategyScheduler(exchangeName, pair string, db *database.DB, market Str
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// Create strategy manager for orchestrating execution
-	strategyManager := NewStrategyManager(exchangeName, pair, db, market, marketCollector, calculator, algorithmRegistry, exchange)
+	strategyManager := NewStrategyManager(exchangeName, pair, db, market, marketCollector, calculator, algorithmRegistry, exchange, gate)
 
 	return &StrategyScheduler{
 		exchangeName:    exchangeName,

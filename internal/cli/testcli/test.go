@@ -6,6 +6,7 @@ import (
 	"bot/internal/exchange"
 	"bot/internal/loader"
 	"bot/internal/logger"
+	"bot/internal/scheduler"
 	"flag"
 	"log"
 	"time"
@@ -153,9 +154,9 @@ func placeAndCancel(exchg *exchange.Exchange, market bot.Market, pair, side stri
 	var order bot.Order
 	var err error
 	if side == "buy" {
-		order, err = exchg.PlaceLimitBuyOrder(pair, amount, price)
+		order, err = exchg.PlaceLimitBuyOrder(pair, amount, price, scheduler.NewClientOrderID())
 	} else {
-		order, err = exchg.PlaceLimitSellOrder(pair, amount, price)
+		order, err = exchg.PlaceLimitSellOrder(pair, amount, price, scheduler.NewClientOrderID())
 	}
 	if err != nil {
 		logger.Errorf("✗ Failed to place %s order: %v", side, err)

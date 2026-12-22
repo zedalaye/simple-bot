@@ -30,6 +30,7 @@ const (
 	KindSellFilled Kind = "sell_filled"
 	KindPattern    Kind = "pattern"
 	KindError      Kind = "error"
+	KindOrderDoubt Kind = "order_doubt" // ordre au sort inconnu, puis son issue
 )
 
 // Event est une notification prête à diffuser.

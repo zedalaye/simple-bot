@@ -6,15 +6,22 @@ import (
 	"bot/internal/core/database"
 	"bot/internal/logger"
 	"bot/internal/market"
+	"errors"
 	"fmt"
+	"strings"
+	"time"
 )
 
 // StrategyExchange defines the interface needed for strategy execution
 type StrategyExchange interface {
 	FetchBalance() (map[string]ExchangeBalance, error)
 	GetPrice(pair string) (float64, error)
-	PlaceLimitBuyOrder(pair string, amount float64, price float64) (ExchangeOrder, error)
-	PlaceLimitSellOrder(pair string, amount float64, price float64) (ExchangeOrder, error)
+	// clientOrderID est choisi avant l'envoi. Une erreur ErrOrderRejected établit que
+	// l'ordre n'existe pas ; toute autre erreur laisse son sort inconnu.
+	PlaceLimitBuyOrder(pair string, amount float64, price float64, clientOrderID string) (ExchangeOrder, error)
+	PlaceLimitSellOrder(pair string, amount float64, price float64, clientOrderID string) (ExchangeOrder, error)
+	// FetchOrderByClientID renvoie ErrOrderNotFound si l'exchange ne connaît pas l'ordre.
+	FetchOrderByClientID(clientOrderID string, pair string) (ExchangeOrder, error)
 }
 
 // ExchangeBalance represents balance from exchange
@@ -49,10 +56,11 @@ type StrategyManager struct {
 	calculator        *market.Calculator
 	algorithmRegistry *algorithms.AlgorithmRegistry
 	exchange          StrategyExchange
+	gate              *TradeGate
 }
 
 // NewStrategyManager creates a new strategy manager
-func NewStrategyManager(exchangeName, pair string, db *database.DB, market StrategyMarket, marketCollector *market.MarketDataCollector, calculator *market.Calculator, algorithmRegistry *algorithms.AlgorithmRegistry, exchange StrategyExchange) *StrategyManager {
+func NewStrategyManager(exchangeName, pair string, db *database.DB, market StrategyMarket, marketCollector *market.MarketDataCollector, calculator *market.Calculator, algorithmRegistry *algorithms.AlgorithmRegistry, exchange StrategyExchange, gate *TradeGate) *StrategyManager {
 	return &StrategyManager{
 		exchangeName:      exchangeName,
 		pair:              pair,
@@ -62,6 +70,7 @@ func NewStrategyManager(exchangeName, pair string, db *database.DB, market Strat
 		calculator:        calculator,
 		algorithmRegistry: algorithmRegistry,
 		exchange:          exchange,
+		gate:              gate,
 	}
 }
 
@@ -93,7 +102,23 @@ func (sm *StrategyManager) validateAndPrepareStrategy(strategy database.Strategy
 	return algorithm, tradingContext, nil
 }
 
+// ExecuteBuyStrategy évalue une stratégie et pose un achat si elle le demande.
 func (sm *StrategyManager) ExecuteBuyStrategy(strategy database.Strategy) error {
+	sm.gate.mu.Lock()
+	defer sm.gate.mu.Unlock()
+
+	// En mode périodique, le délai entre achats se vérifie verrou tenu : un achat
+	// manuel a pu passer juste avant.
+	if err := sm.reconcile(); err != nil {
+		return err
+	}
+	if wait, err := sm.cooldownLeft(strategy); err != nil {
+		return err
+	} else if wait > 0 {
+		logger.Debugf("[%s] Strategy %s: cooldown actif, %s restant", sm.exchangeName, strategy.Name, wait.Round(time.Second))
+		return nil
+	}
+
 	logger.Infof("[%s] Executing BUY strategy '%s' (%s)", sm.exchangeName, strategy.Name, strategy.AlgorithmName)
 
 	// Common validation and setup
@@ -175,6 +200,12 @@ type ForcedBuyResult struct {
 // n'est volontairement PAS appliqué : un achat manuel est un ordre explicite de l'opérateur.
 // L'algorithme doit implémenter algorithms.ForceBuyer, sinon l'achat manuel est refusé.
 func (sm *StrategyManager) ExecuteForcedBuyStrategy(strategy database.Strategy) (ForcedBuyResult, error) {
+	sm.gate.mu.Lock()
+	defer sm.gate.mu.Unlock()
+	if err := sm.reconcile(); err != nil {
+		return ForcedBuyResult{}, err
+	}
+
 	logger.Infof("[%s] Executing FORCED BUY strategy '%s' (%s)", sm.exchangeName, strategy.Name, strategy.AlgorithmName)
 
 	algorithm, tradingContext, err := sm.validateAndPrepareStrategy(strategy)
@@ -214,7 +245,16 @@ func (sm *StrategyManager) ExecuteForcedBuyStrategy(strategy database.Strategy) 
 	}, nil
 }
 
+// ExecuteSellStrategy pose les ventes que la stratégie demande pour ses cycles ouverts.
 func (sm *StrategyManager) ExecuteSellStrategy(strategy database.Strategy, currentPrice float64) error {
+	sm.gate.mu.Lock()
+	defer sm.gate.mu.Unlock()
+
+	// Avant de lire les cycles : une vente retrouvée ici rend le sien non vendable.
+	if err := sm.reconcile(); err != nil {
+		return err
+	}
+
 	// Common validation and setup
 	algorithm, tradingContext, err := sm.validateAndPrepareStrategy(strategy)
 	if err != nil {
@@ -239,26 +279,19 @@ func (sm *StrategyManager) executeBuyOrder(buySignal algorithms.BuySignal, strat
 	logger.Infof("[%s] Executing buy order for strategy %s: amount=%.4f, price=%.4f",
 		sm.exchangeName, strategy.Name, buySignal.Amount, buySignal.LimitPrice)
 
-	// Place order on exchange
-	order, err := sm.exchange.PlaceLimitBuyOrder(sm.pair, buySignal.Amount, buySignal.LimitPrice)
+	orderID, cycleID, err := sm.placeOrder(database.OrderIntent{
+		Side:        database.Buy,
+		StrategyID:  strategy.ID,
+		Amount:      buySignal.Amount,
+		Price:       buySignal.LimitPrice,
+		TargetPrice: buySignal.TargetPrice,
+	})
 	if err != nil {
-		return fmt.Errorf("failed to place buy order on exchange: %w", err)
-	}
-
-	// Save order to database with strategy ID
-	dbOrder, err := sm.db.CreateOrder(*order.Id, database.Buy, *order.Amount, *order.Price, 0.0, strategy.ID)
-	if err != nil {
-		return fmt.Errorf("failed to save buy order to database: %w", err)
-	}
-
-	// Create cycle with strategy ID
-	cycle, err := sm.db.CreateCycle(dbOrder.ID, buySignal.TargetPrice)
-	if err != nil {
-		logger.Errorf("Failed to create cycle: %v", err)
+		return fmt.Errorf("failed to place buy order: %w", err)
 	}
 
 	logger.Infof("[%s] Buy order created: Order ID=%d, Cycle ID=%d, Strategy=%s",
-		sm.exchangeName, dbOrder.ID, cycle.ID, strategy.Name)
+		sm.exchangeName, orderID, cycleID, strategy.Name)
 
 	return nil
 }
@@ -282,23 +315,15 @@ func (sm *StrategyManager) executeSellOrder(sellSignal algorithms.SellSignal, cy
 	logger.Infof("[%s] Executing sell order for strategy %s: Cycle=%d, Amount=%s, Price=%.4f",
 		sm.exchangeName, strategy.Name, cycle.ID, sm.market.FormatAmount(amount), sellSignal.LimitPrice)
 
-	// Place order on exchange
-	order, err := sm.exchange.PlaceLimitSellOrder(sm.pair, amount, sellSignal.LimitPrice)
+	orderID, _, err := sm.placeOrder(database.OrderIntent{
+		Side:       database.Sell,
+		StrategyID: strategy.ID,
+		CycleID:    cycle.ID,
+		Amount:     amount,
+		Price:      sellSignal.LimitPrice,
+	})
 	if err != nil {
-		return fmt.Errorf("failed to place sell order on exchange: %w", err)
-	}
-
-	// Save sell order to database with strategy ID
-	dbSellOrder, err := sm.db.CreateOrder(*order.Id, database.Sell, *order.Amount, *order.Price, 0.0, strategy.ID)
-	if err != nil {
-		return fmt.Errorf("failed to save sell order to database: %w", err)
-	}
-
-	// Associate sell order with cycle
-	err = sm.db.UpdateCycleSellOrder(cycle.ID, dbSellOrder.ID)
-	if err != nil {
-		logger.Errorf("Failed to associate sell order with cycle: %v", err)
-		return fmt.Errorf("failed to associate sell order with cycle: %w", err)
+		return fmt.Errorf("failed to place sell order: %w", err)
 	}
 
 	// Profit en valeur : la base éventuellement gardée est valorisée au prix de vente
@@ -308,7 +333,7 @@ func (sm *StrategyManager) executeSellOrder(sellSignal algorithms.SellSignal, cy
 
 	logger.Infof("[%s] Sell order created: Order ID=%d, Cycle ID=%d, Strategy=%s, Expected profit=%.2f",
 		sm.exchangeName,
-		dbSellOrder.ID, cycle.ID, strategy.Name,
+		orderID, cycle.ID, strategy.Name,
 		expectedProfit)
 
 	return nil
@@ -334,6 +359,9 @@ func (sm *StrategyManager) checkSellSignals(algorithm algorithms.Algorithm, ctx 
 			err = sm.executeSellOrder(sellSignal, cycle, strategy)
 			if err != nil {
 				logger.Errorf("Failed to execute sell order for cycle %d: %v", cycle.ID, err)
+				if errors.Is(err, ErrOrderInDoubt) {
+					return nil // plus aucun ordre avant vérification (déjà signalé)
+				}
 				continue
 			}
 
@@ -342,6 +370,19 @@ func (sm *StrategyManager) checkSellSignals(algorithm algorithms.Algorithm, ctx 
 	}
 
 	return nil
+}
+
+// cooldownLeft : temps à attendre avant le prochain achat d'une stratégie périodique
+// (BuyIntervalSeconds, sans cron). Nul pour une stratégie cron.
+func (sm *StrategyManager) cooldownLeft(strategy database.Strategy) (time.Duration, error) {
+	if strategy.BuyIntervalSeconds <= 0 || strings.TrimSpace(strategy.CronExpression) != "" {
+		return 0, nil
+	}
+	lastBuy, err := sm.db.GetLastBuyTime(strategy.ID)
+	if err != nil || lastBuy == nil {
+		return 0, err
+	}
+	return time.Duration(strategy.BuyIntervalSeconds)*time.Second - time.Since(*lastBuy), nil
 }
 
 // Helper methods

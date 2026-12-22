@@ -3,6 +3,7 @@ package exchange
 import (
 	"bot/internal/bot"
 	"bot/internal/logger"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -43,21 +44,50 @@ func callSafe(fn func() error) (err error) {
 	return fn()
 }
 
-// cleanCCXTError retourne une erreur Go standard sans les stack traces internes de CCXT.
-// On utilise fmt.Errorf plutôt que *ccxt.Error car Error() de ce type ajoute toujours
-// "\nStack:\n..." même quand le champ est vide. L'appel à isTimestampError a déjà eu
-// lieu avant cleanCCXTError dans retryWithBackoff, donc perdre le type *ccxt.Error ici est safe.
+// exchangeError : erreur ccxt sans les stack traces internes (Error() de *ccxt.Error
+// ajoute toujours « Stack: »), mais qui garde son type pour que l'appelant distingue
+// un refus de l'exchange d'une panne réseau.
+type exchangeError struct {
+	kind    ccxt.ErrorType
+	message string
+}
+
+func (e *exchangeError) Error() string { return fmt.Sprintf("[%s] %s", e.kind, e.message) }
+
+// cleanCCXTError retourne une erreur sans les stack traces internes de CCXT.
 func cleanCCXTError(err error) error {
 	if err == nil {
 		return nil
 	}
 	if ccxtErr, ok := err.(*ccxt.Error); ok {
-		return fmt.Errorf("[%s] %s", ccxtErr.Type, ccxtErr.Message)
+		return &exchangeError{kind: ccxtErr.Type, message: ccxtErr.Message}
 	}
 	// Erreur non-CCXT : tronquer à la première ligne pour supprimer d'éventuelles stack traces
 	msg := err.Error()
 	if idx := strings.IndexByte(msg, '\n'); idx != -1 {
 		return fmt.Errorf("%s", msg[:idx])
+	}
+	return err
+}
+
+// classifyOrderError marque d'un bot.ErrOrderRejected les erreurs de pose qui
+// établissent que l'exchange n'a PAS pris l'ordre. Toutes les autres (réseau, délai,
+// maintenance, erreur inconnue) laissent son sort ouvert : l'appelant doit relire
+// l'ordre par son identifiant client avant d'en poser un autre.
+func classifyOrderError(err error) error {
+	var e *exchangeError
+	if !errors.As(err, &e) {
+		return err
+	}
+	switch e.kind {
+	case ccxt.InsufficientFundsErrType, ccxt.InvalidOrderErrType, ccxt.BadRequestErrType,
+		ccxt.BadSymbolErrType, ccxt.AuthenticationErrorErrType, ccxt.PermissionDeniedErrType,
+		ccxt.InvalidNonceErrType:
+		// 51016 : « identifiant client déjà utilisé ». L'ordre existe donc peut-être.
+		if strings.Contains(e.message, "51016") {
+			return err
+		}
+		return fmt.Errorf("%w : %w", bot.ErrOrderRejected, err)
 	}
 	return err
 }
@@ -214,13 +244,17 @@ func (e *Exchange) GetPrice(pair string) (float64, error) {
 	return *result.Last, nil
 }
 
-// postOnlyParams force les ordres limite en « post-only » : ils ne peuvent
+// orderParams force les ordres limite en « post-only » : ils ne peuvent
 // s'exécuter qu'en maker (frais réduits). Un ordre qui croiserait immédiatement le
 // carnet est annulé par l'exchange au lieu d'être exécuté en taker ; le bot le voit
 // passer « canceled » au check suivant (achat abandonné, ou vente re-tentée au
 // prochain signal puisque le cycle redevient éligible).
-func postOnlyParams() map[string]interface{} {
-	return map[string]interface{}{"postOnly": true}
+//
+// clientOrderID (clOrdId : 32 caractères alphanumériques au plus) est choisi par
+// l'appelant avant l'envoi : il permet de retrouver l'ordre si la réponse se perd
+// (cf. FetchOrderByClientID). Il reste le même à chaque nouvel essai.
+func orderParams(clientOrderID string) map[string]interface{} {
+	return map[string]interface{}{"postOnly": true, "clOrdId": clientOrderID}
 }
 
 // FetchMakerFee renvoie le taux de frais maker réel du compte pour la paire
@@ -243,35 +277,35 @@ func (e *Exchange) FetchMakerFee(pair string) (float64, error) {
 	return *result.Maker, nil
 }
 
-func (e *Exchange) PlaceLimitBuyOrder(pair string, amount float64, price float64) (bot.Order, error) {
+func (e *Exchange) PlaceLimitBuyOrder(pair string, amount float64, price float64, clientOrderID string) (bot.Order, error) {
 	var result ccxt.Order
 	err := retryWithBackoff(func() error {
 		order, orderErr := e.CreateLimitBuyOrder(pair, amount, price,
-			ccxt.WithCreateLimitBuyOrderParams(postOnlyParams()))
+			ccxt.WithCreateLimitBuyOrderParams(orderParams(clientOrderID)))
 		if orderErr == nil {
 			result = order
 		}
 		return orderErr
 	})
 	if err != nil {
-		return bot.Order{}, err
+		return bot.Order{}, classifyOrderError(err)
 	}
 	//fmt.Printf("DEBUG. Buy Order=%+v\n", result)
 	return e.confirmPlacedOrder(result, pair, "buy", amount, price)
 }
 
-func (e *Exchange) PlaceLimitSellOrder(pair string, amount float64, price float64) (bot.Order, error) {
+func (e *Exchange) PlaceLimitSellOrder(pair string, amount float64, price float64, clientOrderID string) (bot.Order, error) {
 	var result ccxt.Order
 	err := retryWithBackoff(func() error {
 		order, orderErr := e.CreateLimitSellOrder(pair, amount, price,
-			ccxt.WithCreateLimitSellOrderParams(postOnlyParams()))
+			ccxt.WithCreateLimitSellOrderParams(orderParams(clientOrderID)))
 		if orderErr == nil {
 			result = order
 		}
 		return orderErr
 	})
 	if err != nil {
-		return bot.Order{}, err
+		return bot.Order{}, classifyOrderError(err)
 	}
 	//fmt.Printf("DEBUG. Sell Order=%+v\n", result)
 	return e.confirmPlacedOrder(result, pair, "sell", amount, price)
@@ -290,8 +324,11 @@ var placedOrderFetchDelays = []time.Duration{
 // immédiate (l'ordre n'était pas encore visible en lecture) → vente orpheline exécutée
 // puis seconde vente du même cycle, prise sur la réserve de BTC.
 func (e *Exchange) confirmPlacedOrder(created ccxt.Order, pair, side string, amount, price float64) (bot.Order, error) {
-	if created.Id == nil {
-		return bot.Order{}, fmt.Errorf("ordre %s accepté par l'exchange mais sans id", side)
+	if created.Id == nil || *created.Id == "" {
+		if created.Status != nil && *created.Status == "rejected" {
+			return bot.Order{}, fmt.Errorf("%w (%s)", bot.ErrOrderRejected, side)
+		}
+		return bot.Order{}, fmt.Errorf("réponse de l'exchange sans identifiant d'ordre (%s)", side)
 	}
 	id := *created.Id
 	return confirmOrder(id, func() (bot.Order, error) { return e.FetchOrder(id, pair) },
@@ -447,6 +484,35 @@ func (e *Exchange) FetchOrder(id string, symbol string) (bot.Order, error) {
 		return bot.Order{}, err
 	}
 	// fmt.Printf("DEBUG. Fetched Order=%+v\n", result)
+	return toBotOrder(result), nil
+}
+
+// FetchOrderByClientID relit un ordre par l'identifiant choisi avant l'envoi. Renvoie
+// bot.ErrOrderNotFound si l'exchange répond qu'il ne le connaît pas.
+//
+// OKX oublie au bout de deux heures un ordre annulé sans avoir été exécuté : dans ce
+// cas aussi, « inconnu » signifie qu'aucun fonds n'a bougé.
+func (e *Exchange) FetchOrderByClientID(clientOrderID string, symbol string) (bot.Order, error) {
+	var result ccxt.Order
+	err := retryIdempotent(func() error {
+		// L'id reste vide : ccxt n'envoie que clOrdId quand il est présent.
+		order, orderErr := e.IExchange.FetchOrder("", ccxt.WithFetchOrderSymbol(symbol),
+			ccxt.WithFetchOrderParams(map[string]interface{}{"clOrdId": clientOrderID}))
+		if orderErr == nil {
+			result = order
+		}
+		return orderErr
+	})
+	if err != nil {
+		var exErr *exchangeError
+		if errors.As(err, &exErr) && exErr.kind == ccxt.OrderNotFoundErrType {
+			return bot.Order{}, fmt.Errorf("%w : %w", bot.ErrOrderNotFound, err)
+		}
+		return bot.Order{}, err
+	}
+	if result.ClientOrderId == nil || *result.ClientOrderId != clientOrderID {
+		return bot.Order{}, fmt.Errorf("l'exchange n'a pas renvoyé l'ordre demandé (%s)", clientOrderID)
+	}
 	return toBotOrder(result), nil
 }
 

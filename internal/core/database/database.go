@@ -513,6 +513,31 @@ var migrations = []Migration{
 			ALTER TABLE strategies ADD COLUMN keep_profit_in_base BOOLEAN NOT NULL DEFAULT 0;
 		`,
 	},
+	{
+		// Intentions d'ordre, écrites avant l'envoi à l'exchange (cf. intents.go).
+		// Table nouvelle : une version antérieure du bot l'ignore sans dommage.
+		ID:   21,
+		Name: "create_order_intents",
+		SQL: `
+			CREATE TABLE IF NOT EXISTS order_intents (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				client_order_id TEXT UNIQUE NOT NULL,
+				pair TEXT NOT NULL,
+				side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL')),
+				strategy_id INTEGER NOT NULL,
+				cycle_id INTEGER,
+				amount REAL NOT NULL,
+				price REAL NOT NULL,
+				target_price REAL NOT NULL DEFAULT 0.0,
+				status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'PLACED', 'ABANDONED')),
+				reason TEXT,
+				order_id INTEGER,
+				created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+				updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+			);
+			CREATE INDEX IF NOT EXISTS idx_order_intents_status ON order_intents(status);
+		`,
+	},
 }
 
 // NewDB creates a new database connection and applies migrations
@@ -587,7 +612,9 @@ func (db *DB) applyMigrations() error {
 					return fmt.Errorf("failed to apply migration %d (%s): %v", migration.ID, migration.Name, err)
 				}
 			}
-			_, err = db.conn.Exec(`INSERT INTO migrations (id, name) VALUES (?, ?);`, migration.ID, migration.Name)
+			// OR IGNORE : le bot et la WebUI démarrent ensemble sur la même base, l'autre
+			// processus a pu enregistrer cette migration entre-temps.
+			_, err = db.conn.Exec(`INSERT OR IGNORE INTO migrations (id, name) VALUES (?, ?);`, migration.ID, migration.Name)
 			if err != nil {
 				return fmt.Errorf("failed to record migration %d (%s): %v", migration.ID, migration.Name, err)
 			}
