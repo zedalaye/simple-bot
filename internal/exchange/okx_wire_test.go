@@ -62,6 +62,12 @@ func (s *okxServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, reply)
 }
 
+func TestMinimumAmountIsRead(t *testing.T) {
+	if m := newOKXTestExchange(t, &okxServer{}).GetMarket("BTC/USDC"); m.MinAmount != 0.00001 {
+		t.Errorf("quantité minimale %v, 0.00001 attendue", m.MinAmount)
+	}
+}
+
 func newOKXTestExchange(t *testing.T, s *okxServer) *Exchange {
 	t.Helper()
 	withFastRetries(t)
@@ -114,7 +120,7 @@ func TestFetchOrderByClientIDOnTheWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *o.Id != "42" || *o.Status != "canceled" || *o.Amount != 0.001 || *o.Price != 90000 {
+	if *o.Id != "42" || *o.Status != "canceled" || *o.Amount != 0.001 || *o.Filled != 0.0004 || *o.Price != 90000 {
 		t.Errorf("ordre relu : %+v", o)
 	}
 	if q := s.fetched[0]; !strings.Contains(q, "clOrdId="+clientID) || strings.Contains(q, "ordId=&") || strings.Contains(q, "&ordId=") {

@@ -44,6 +44,8 @@ type StrategyMarket interface {
 	GetQuoteAsset() string
 	GetPrecision() algorithms.MarketPrecision
 	GetMakerFee() float64
+	// GetMinAmount : plus petite quantité de base acceptée par ordre (0 = inconnue).
+	GetMinAmount() float64
 }
 
 // StrategyManager orchestrates the execution of trading strategies
@@ -333,6 +335,17 @@ func (sm *StrategyManager) executeSellOrder(sellSignal algorithms.SellSignal, cy
 		logger.Infof("[%s] Strategy %s: cycle %d, profit gardé en base : vente de %s sur %s (garde %s)",
 			sm.exchangeName, strategy.Name, cycle.ID,
 			sm.market.FormatAmount(amount), sm.market.FormatAmount(held), sm.market.FormatAmount(held-amount))
+	}
+
+	// Un cycle issu d'un achat partiel peut être tout petit : l'exchange refuserait
+	// l'ordre à chaque contrôle.
+	if minAmount := sm.market.GetMinAmount(); amount < minAmount {
+		if held < minAmount {
+			logger.Warnf("[%s] Cycle %d : %s détenus, sous le minimum de vente de l'exchange (%s), vente impossible",
+				sm.exchangeName, cycle.ID, sm.market.FormatAmount(held), sm.market.FormatAmount(minAmount))
+			return nil
+		}
+		amount = minAmount
 	}
 
 	logger.Infof("[%s] Executing sell order for strategy %s: Cycle=%d, Amount=%s, Price=%.4f",

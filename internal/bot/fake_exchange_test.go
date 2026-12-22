@@ -38,6 +38,7 @@ type fakeExchange struct {
 	loseOrder  bool // la requête se perd : l'ordre n'est pas pris
 	reject     bool // l'exchange refuse l'ordre
 	unreadable bool // la relecture d'un ordre échoue (réseau)
+	lateTrades int  // nombre de trades pas encore publiés
 	hidden     bool // l'ordre n'est pas encore visible en lecture
 	onPrice    func()
 }
@@ -72,7 +73,15 @@ func (e *fakeExchange) place(side database.OrderSide, amount, price float64, cli
 
 func (o *fakeOrder) toOrder() Order {
 	id, amount, price, status := o.id, o.amount, o.price, o.status
-	return Order{Id: &id, Amount: &amount, Price: &price, Status: &status}
+	return Order{Id: &id, Amount: &amount, Price: &price, Status: &status, Filled: o.filled()}
+}
+
+func (o *fakeOrder) filled() *float64 {
+	total := 0.0
+	for _, t := range o.trades {
+		total += *t.Amount
+	}
+	return &total
 }
 
 // fill exécute une part d'un ordre au taux de frais d'OKX : en base pour un achat, en
@@ -160,13 +169,14 @@ func (e *fakeExchange) FetchTradesForOrder(id string, _ string) ([]Trade, error)
 	if err != nil {
 		return nil, err
 	}
-	return o.trades, nil
+	return o.trades[:max(0, len(o.trades)-e.lateTrades)], nil
 }
 
 func (e *fakeExchange) GetMarket(string) Market {
 	m := Market{Symbol: testPair, BaseAsset: "BTC", QuoteAsset: "USDC"}
 	m.Precision.Price, m.Precision.PriceDecimals = 0.1, 1
 	m.Precision.Amount, m.Precision.AmountDecimals = 0.00000001, 8
+	m.MinAmount = 0.00001
 	return m
 }
 

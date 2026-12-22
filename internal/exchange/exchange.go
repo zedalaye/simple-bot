@@ -574,7 +574,13 @@ func toBotMarket(market ccxt.MarketInterface) bot.Market {
 		amountDecimals = decimalsOf(amountPrecision)
 	}
 
+	minAmount := 0.0
+	if m := market.Limits.Amount.Min; m != nil {
+		minAmount = *m
+	}
+
 	return bot.Market{
+		MinAmount:  minAmount,
 		Symbol:     *market.Symbol,
 		BaseId:     *market.BaseId,
 		BaseAsset:  *market.BaseCurrency,
@@ -608,6 +614,7 @@ func toBotOrder(order ccxt.Order) bot.Order {
 		Id:        order.Id,
 		Price:     order.Price,
 		Amount:    order.Amount,
+		Filled:    order.Filled,
 		Status:    order.Status,
 		Timestamp: order.Timestamp,
 	}

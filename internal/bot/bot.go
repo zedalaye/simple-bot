@@ -67,6 +67,8 @@ type Market struct {
 	// MakerFee : taux de frais maker du compte (fraction : 0.0008 = 0,08 %).
 	// Renseigné au démarrage du bot (cf. resolveMakerFee), nul ailleurs.
 	MakerFee float64
+	// MinAmount : plus petite quantité de base acceptée par ordre (0 = inconnue).
+	MinAmount float64
 }
 
 type Balance struct {
@@ -79,6 +81,7 @@ type Order struct {
 	Id        *string
 	Price     *float64
 	Amount    *float64
+	Filled    *float64 // quantité exécutée, brute de frais ; nil si inconnue
 	Status    *string
 	Timestamp *int64
 }
@@ -689,6 +692,7 @@ func (b *Bot) processOrder(dbOrder database.Order) {
 
 // orderFill : exécution réelle d'un ordre, reconstituée à partir de ses trades.
 type orderFill struct {
+	Gross  float64 // quantité exécutée, brute de frais
 	Amount float64 // quantité de base détenue après l'ordre (nette des frais prélevés en base)
 	Fees   float64 // frais totaux, convertis en devise de cotation
 }
@@ -722,35 +726,47 @@ func computeFill(trades []Trade, side database.OrderSide, base, quote string) (f
 			unknown = append(unknown, fmt.Sprintf("%g %s", *t.Fee, currency))
 		}
 	}
-	fill.Amount = gross
+	fill.Gross, fill.Amount = gross, gross
 	if side == database.Buy {
 		fill.Amount = gross - baseFees
 	}
 	return fill, unknown
 }
 
-func (b *Bot) handleClosedOrder(dbOrder database.Order, order Order) {
-	// Les frais réels ne sont connus qu'au travers des trades. Tant qu'on ne peut pas
-	// les lire, l'ordre reste PENDING en base et sera retraité au prochain check.
+// readFill lit l'exécution réelle d'un ordre dans ses trades, seule source des frais.
+// ok est faux tant qu'ils sont illisibles ou incomplets : l'ordre reste alors PENDING en
+// base et sera retraité au prochain contrôle.
+func (b *Bot) readFill(dbOrder database.Order, order Order) (fill orderFill, ok bool) {
 	trades, err := b.exchange.FetchTradesForOrder(dbOrder.ExternalID, b.Config.Pair)
 	if err != nil {
 		logger.Errorf("[%s] Ordre %s exécuté mais trades illisibles (nouvel essai au prochain check) : %v",
 			b.Config.ExchangeName, dbOrder.ExternalID, err)
-		return
-	}
-	if len(trades) == 0 {
-		logger.Warnf("[%s] Ordre %s exécuté mais trades pas encore disponibles (nouvel essai au prochain check)",
-			b.Config.ExchangeName, dbOrder.ExternalID)
-		return
+		return fill, false
 	}
 
 	fill, unknown := computeFill(trades, dbOrder.Side, b.market.BaseAsset, b.market.QuoteAsset)
+	missing := order.Filled != nil && fill.Gross < *order.Filled-b.market.Precision.Amount/2
+	if len(trades) == 0 || missing {
+		logger.Warnf("[%s] Ordre %s exécuté mais trades pas encore tous disponibles (nouvel essai au prochain check)",
+			b.Config.ExchangeName, dbOrder.ExternalID)
+		return fill, false
+	}
 	if len(unknown) > 0 {
 		logger.Warnf("[%s] Ordre %s : frais dans une devise inattendue, non comptabilisés : %s",
 			b.Config.ExchangeName, dbOrder.ExternalID, strings.Join(unknown, ", "))
 	}
+	return fill, true
+}
 
-	err = b.db.MarkOrderFilled(dbOrder.ExternalID, fill.Amount, fill.Fees)
+func (b *Bot) handleClosedOrder(dbOrder database.Order, order Order) {
+	if fill, ok := b.readFill(dbOrder, order); ok {
+		b.recordFill(dbOrder, order, fill)
+	}
+}
+
+// recordFill inscrit un ordre exécuté et le notifie.
+func (b *Bot) recordFill(dbOrder database.Order, order Order, fill orderFill) {
+	err := b.db.MarkOrderFilled(dbOrder.ExternalID, fill.Amount, fill.Fees)
 	if err != nil {
 		logger.Errorf("Failed to update order status in database: %v", err)
 		return
@@ -758,7 +774,10 @@ func (b *Bot) handleClosedOrder(dbOrder database.Order, order Order) {
 	logger.Infof("[%s] Ordre %s exécuté : quantité %s %s, frais %.4f %s",
 		b.Config.ExchangeName, dbOrder.ExternalID,
 		b.market.FormatAmount(fill.Amount), b.market.BaseAsset, fill.Fees, b.market.QuoteAsset)
+	b.notifyFill(dbOrder, order, fill)
+}
 
+func (b *Bot) notifyFill(dbOrder database.Order, order Order, fill orderFill) {
 	// Les notifications affichent la quantité réellement détenue
 	order.Amount = &fill.Amount
 
@@ -770,14 +789,76 @@ func (b *Bot) handleClosedOrder(dbOrder database.Order, order Order) {
 	}
 }
 
+// handleCanceledOrder traite un ordre annulé, dont une part a pu s'exécuter avant.
 func (b *Bot) handleCanceledOrder(dbOrder database.Order, order Order) {
-	err := b.db.UpdateOrderStatus(dbOrder.ExternalID, database.Cancelled)
-	if err != nil {
-		logger.Errorf("Failed to update order status in database: %v", err)
+	if order.Filled != nil && *order.Filled == 0 {
+		b.markCanceled(dbOrder)
 		return
 	}
+	fill, ok := b.readFill(dbOrder, order)
+	if !ok {
+		return
+	}
+	if dbOrder.Side == database.Buy {
+		b.recordPartialBuy(dbOrder, order, fill)
+	} else {
+		b.recordPartialSell(dbOrder, order, fill)
+	}
+}
 
-	logger.Infof("[%s] Order %v Cancelled (cancelled manually on exchange)", b.Config.ExchangeName, order.Id)
+func (b *Bot) markCanceled(dbOrder database.Order) bool {
+	if err := b.db.UpdateOrderStatus(dbOrder.ExternalID, database.Cancelled); err != nil {
+		logger.Errorf("Failed to update order status in database: %v", err)
+		return false
+	}
+	logger.Infof("[%s] Order %s Cancelled (cancelled manually on exchange)", b.Config.ExchangeName, dbOrder.ExternalID)
+	return true
+}
+
+// recordPartialBuy : la part achetée devient une position normale, que le cycle
+// revendra. Trop petite pour être revendue, elle reste sur le compte, hors cycle.
+func (b *Bot) recordPartialBuy(dbOrder database.Order, order Order, fill orderFill) {
+	if fill.Amount < b.market.MinAmount {
+		if b.markCanceled(dbOrder) {
+			b.emit(notify.Event{
+				Kind:  notify.KindPartialFill,
+				Level: notify.LevelInfo,
+				Title: "Achat annulé, reliquat sur le compte",
+				Text: fmt.Sprintf("%s %s achetés avant l'annulation, trop peu pour être revendus par le bot.",
+					b.market.FormatAmount(fill.Amount), b.market.BaseAsset),
+			})
+		}
+		return
+	}
+	logger.Infof("[%s] Achat %s annulé après exécution partielle : %s sur %s",
+		b.Config.ExchangeName, dbOrder.ExternalID, b.market.FormatAmount(fill.Gross), b.market.FormatAmount(dbOrder.Amount))
+	b.recordFill(dbOrder, order, fill)
+}
+
+// recordPartialSell : la part vendue termine le cycle, le reste repart dans un nouveau
+// cycle identique. Un reste invendable est gardé, comme un profit conservé en base.
+func (b *Bot) recordPartialSell(dbOrder database.Order, order Order, fill orderFill) {
+	rest := dbOrder.Amount - fill.Gross
+	if rest < max(b.market.MinAmount, b.market.Precision.Amount/2) {
+		b.recordFill(dbOrder, order, fill)
+		return
+	}
+	restCycleID, err := b.db.RecordPartialSell(dbOrder, fill.Amount, fill.Fees, fill.Gross/dbOrder.Amount)
+	if err != nil {
+		logger.Errorf("[%s] Vente partielle %s non enregistrée (nouvel essai au prochain check) : %v",
+			b.Config.ExchangeName, dbOrder.ExternalID, err)
+		return
+	}
+	logger.Infof("[%s] Vente %s annulée après exécution partielle : %s sur %s, le reste continue dans le cycle %d",
+		b.Config.ExchangeName, dbOrder.ExternalID, b.market.FormatAmount(fill.Gross), b.market.FormatAmount(dbOrder.Amount), restCycleID)
+	b.notifyFill(dbOrder, order, fill)
+	b.emit(notify.Event{
+		Kind:  notify.KindPartialFill,
+		Level: notify.LevelInfo,
+		Title: "Vente annulée en cours d'exécution",
+		Text: fmt.Sprintf("%s %s restent à vendre, repris dans le cycle #%d.",
+			b.market.FormatAmount(rest), b.market.BaseAsset, restCycleID),
+	})
 }
 
 func (b *Bot) handleFilledBuyOrder(dbOrder database.Order, order Order) {
@@ -1002,6 +1083,10 @@ func (m *Market) GetQuoteAsset() string {
 
 func (m *Market) GetMakerFee() float64 {
 	return m.MakerFee
+}
+
+func (m *Market) GetMinAmount() float64 {
+	return m.MinAmount
 }
 
 func (m *Market) GetPrecision() algorithms.MarketPrecision {

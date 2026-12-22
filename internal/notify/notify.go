@@ -26,11 +26,12 @@ const (
 type Kind string
 
 const (
-	KindBuyFilled  Kind = "buy_filled"
-	KindSellFilled Kind = "sell_filled"
-	KindPattern    Kind = "pattern"
-	KindError      Kind = "error"
-	KindOrderDoubt Kind = "order_doubt" // ordre au sort inconnu, puis son issue
+	KindBuyFilled   Kind = "buy_filled"
+	KindSellFilled  Kind = "sell_filled"
+	KindPattern     Kind = "pattern"
+	KindError       Kind = "error"
+	KindPartialFill Kind = "partial_fill" // ordre annulé après une exécution partielle
+	KindOrderDoubt  Kind = "order_doubt"  // ordre au sort inconnu, puis son issue
 )
 
 // Event est une notification prête à diffuser.
