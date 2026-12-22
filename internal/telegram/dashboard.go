@@ -239,10 +239,10 @@ func (b *dashboardBot) handleCommand(text string) {
 	case "/balance":
 		b.sendView("balance")
 	case "/pause":
-		_ = b.dash.Pause()
+		b.sendWarning(b.dash.Pause())
 		b.sendView("status")
 	case "/resume":
-		_ = b.dash.Resume()
+		b.sendWarning(b.dash.Resume())
 		b.sendView("status")
 	default:
 		b.send("Commandes : /status · /cycles · /pnl · /pause · /resume", nil)
@@ -255,10 +255,10 @@ func (b *dashboardBot) handleCallback(data string, messageID int) {
 
 	switch data {
 	case "pause":
-		_ = b.dash.Pause()
+		b.sendWarning(b.dash.Pause())
 		data = "status"
 	case "resume":
-		_ = b.dash.Resume()
+		b.sendWarning(b.dash.Resume())
 		data = "status"
 
 	case "buy":
@@ -282,6 +282,13 @@ func (b *dashboardBot) handleCallback(data string, messageID int) {
 	// "annuler" et tout le reste retombent sur le rendu de vue (status par défaut).
 	text, kb := b.render(data)
 	b.edit(messageID, text, kb)
+}
+
+// sendWarning signale une pause ou une reprise qui n'a pas (entièrement) abouti.
+func (b *dashboardBot) sendWarning(err error) {
+	if err != nil {
+		b.send("⚠️ "+err.Error(), nil)
+	}
 }
 
 // parseMessageID extrait result.message_id d'une réponse sendMessage.

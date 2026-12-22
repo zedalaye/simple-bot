@@ -538,6 +538,18 @@ var migrations = []Migration{
 			CREATE INDEX IF NOT EXISTS idx_order_intents_status ON order_intents(status);
 		`,
 	},
+	{
+		// État du bot à conserver d'un démarrage à l'autre (cf. state.go).
+		ID:   22,
+		Name: "create_bot_state",
+		SQL: `
+			CREATE TABLE IF NOT EXISTS bot_state (
+				key TEXT PRIMARY KEY,
+				value TEXT NOT NULL,
+				updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+			);
+		`,
+	},
 }
 
 // NewDB creates a new database connection and applies migrations

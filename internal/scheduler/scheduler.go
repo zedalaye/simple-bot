@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ type StrategyScheduler struct {
 	pair            string
 	scheduler       gocron.Scheduler
 	started         bool
+	stopped         bool
 	db              *database.DB
 	strategyManager *StrategyManager
 	ctx             context.Context
@@ -56,7 +58,11 @@ func NewStrategyScheduler(exchangeName, pair string, db *database.DB, market Str
 }
 
 // Start the scheduler and load all enabled strategies
+// Sans effet s'il a déjà démarré (stratégies rechargées avant le démarrage du bot).
 func (ss *StrategyScheduler) Start() error {
+	if ss.started {
+		return nil
+	}
 	logger.Infof("[%s] Starting strategy scheduler...", ss.exchangeName)
 
 	// Load all enabled strategies from database
@@ -163,6 +169,10 @@ func (ss *StrategyScheduler) executeStrategy(strategyID int) {
 
 	// Execute strategy using StrategyManager
 	err = ss.strategyManager.ExecuteBuyStrategy(*strategy)
+	if errors.Is(err, ErrPaused) {
+		logger.Infof("[%s] Strategy %s: %v", ss.exchangeName, strategy.Name, err)
+		return
+	}
 	if err != nil {
 		logger.Errorf("Failed to execute strategy %s: %v", strategy.Name, err)
 		return
@@ -239,8 +249,12 @@ func (ss *StrategyScheduler) GetStrategyManager() *StrategyManager {
 	return ss.strategyManager
 }
 
-// Stop the scheduler gracefully
+// Stop the scheduler gracefully. Sans effet s'il est déjà arrêté.
 func (ss *StrategyScheduler) Stop() error {
+	if ss.stopped {
+		return nil
+	}
+	ss.stopped = true
 	logger.Infof("[%s] Stopping strategy scheduler...", ss.exchangeName)
 
 	ss.cancel()

@@ -26,6 +26,8 @@ import (
 //     son identifiant à chaque contrôle, jusqu'à ce que son sort soit établi.
 
 var (
+	// ErrPaused : le bot est en pause, aucun achat ne part.
+	ErrPaused = errors.New("bot en pause, aucun achat possible")
 	// ErrOrderRejected : l'exchange a refusé l'ordre, il n'existe pas.
 	ErrOrderRejected = errors.New("ordre refusé par l'exchange")
 	// ErrOrderNotFound : l'exchange ne connaît pas l'ordre demandé.
@@ -45,18 +47,17 @@ const notFoundGrace = 3 * time.Minute
 // remplacement du planificateur lors d'un rechargement des stratégies.
 type TradeGate struct {
 	mu sync.Mutex
+	// paused indique si l'opérateur a mis le bot en pause.
+	paused func() bool
 	// alert prévient l'opérateur. Appelé verrou tenu : ne doit pas bloquer.
 	alert func(title, text string)
 	// doubted : intentions déjà signalées, pour n'alerter qu'une fois par ordre.
 	doubted map[int]bool
 }
 
-// NewTradeGate construit le verrou. alert peut être nil.
-func NewTradeGate(alert func(title, text string)) *TradeGate {
-	if alert == nil {
-		alert = func(string, string) {}
-	}
-	return &TradeGate{alert: alert, doubted: make(map[int]bool)}
+// NewTradeGate construit le verrou.
+func NewTradeGate(paused func() bool, alert func(title, text string)) *TradeGate {
+	return &TradeGate{paused: paused, alert: alert, doubted: make(map[int]bool)}
 }
 
 // NewClientOrderID génère un identifiant client accepté par OKX (32 caractères
@@ -151,6 +152,11 @@ func (sm *StrategyManager) placeOrder(in database.OrderIntent) (orderID, cycleID
 	}
 	if len(open) > 0 {
 		return 0, 0, fmt.Errorf("%w (%s)", ErrOrderInDoubt, open[0].ClientOrderID)
+	}
+
+	// Dernière vérification avant l'envoi : l'évaluation a pu durer.
+	if in.Side == database.Buy && sm.gate.paused() {
+		return 0, 0, ErrPaused
 	}
 
 	in.ClientOrderID = NewClientOrderID()

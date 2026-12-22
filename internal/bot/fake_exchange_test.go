@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"bot/internal/core/database"
 	"bot/internal/logger"
 	"bot/internal/notify"
+	"bot/internal/scheduler"
 )
 
 func TestMain(m *testing.M) {
@@ -37,7 +39,7 @@ type fakeExchange struct {
 	reject     bool // l'exchange refuse l'ordre
 	unreadable bool // la relecture d'un ordre échoue (réseau)
 	hidden     bool // l'ordre n'est pas encore visible en lecture
-	onPlace    func()
+	onPrice    func()
 }
 
 type fakeOrder struct {
@@ -53,9 +55,6 @@ var errNetwork = errors.New("connection reset by peer")
 func (e *fakeExchange) place(side database.OrderSide, amount, price float64, clientID string) (Order, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.onPlace != nil {
-		e.onPlace()
-	}
 	if e.reject {
 		return Order{}, fmt.Errorf("%w : solde insuffisant", ErrOrderRejected)
 	}
@@ -178,6 +177,9 @@ func (e *fakeExchange) FetchBalance() (map[string]Balance, error) {
 func (e *fakeExchange) GetPrice(string) (float64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.onPrice != nil {
+		e.onPrice()
+	}
 	return e.price, nil
 }
 func (e *fakeExchange) FetchCandles(string, string, *int64, int64) ([]Candle, error) {
@@ -349,3 +351,11 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 	t.Fatalf("jamais observé : %s", what)
 }
+
+func (tb *testBot) manager() *scheduler.StrategyManager {
+	return tb.strategyScheduler.Load().GetStrategyManager()
+}
+
+func (tb *testBot) scheduledJobs() int { return len(tb.strategyScheduler.Load().List()) }
+
+func itoa(i int) string { return strconv.Itoa(i) }

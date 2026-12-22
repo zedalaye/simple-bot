@@ -9,10 +9,12 @@ import (
 	"bot/internal/market"
 	"bot/internal/notify"
 	"bot/internal/scheduler"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -113,12 +115,16 @@ type Bot struct {
 	marketCollector   *market.MarketDataCollector
 	Calculator        *market.Calculator
 	algorithmRegistry *algorithms.AlgorithmRegistry
-	strategyScheduler *scheduler.StrategyScheduler
+	// strategyScheduler est remplacé à chaque rechargement ; lifecycle sérialise ces
+	// changements (démarrage, pause, reprise, rechargement).
+	strategyScheduler atomic.Pointer[scheduler.StrategyScheduler]
+	lifecycle         sync.Mutex
 	// tradeGate sérialise les ordres ; partagé par les planificateurs successifs.
 	tradeGate *scheduler.TradeGate
 	done      chan bool
-	// paused suspend le déclenchement de nouvelles stratégies (achats et ventes).
-	// La surveillance des ordres et le suivi du prix max continuent de tourner.
+	// paused suspend tout nouvel ordre : achats (périodiques, cron, manuels) et ventes.
+	// Les ordres déjà posés restent sur l'exchange ; leur surveillance et le suivi du
+	// prix max continuent. Enregistré en base : la pause survit à un redémarrage.
 	paused atomic.Bool
 	// startedAt : heure de démarrage du bot ; lastCheck : horodatage (unix nanos)
 	// du dernier price-check réussi. Servent au heartbeat affiché dans /status.
@@ -172,7 +178,14 @@ func NewBot(config config.BotConfig, db *database.DB, exchange Exchange) (*Bot, 
 		done:     make(chan bool),
 		notifier: notify.Nop(),
 	}
-	bot.tradeGate = scheduler.NewTradeGate(bot.alertOrder)
+	bot.tradeGate = scheduler.NewTradeGate(bot.paused.Load, bot.alertOrder)
+
+	paused, err := db.IsPaused()
+	if err != nil {
+		// Démarrer sans savoir si une pause est en vigueur risquerait un achat.
+		return nil, err
+	}
+	bot.paused.Store(paused)
 
 	if err := bot.initializeMarketPrecision(); err != nil {
 		return nil, err
@@ -191,8 +204,8 @@ func NewBot(config config.BotConfig, db *database.DB, exchange Exchange) (*Bot, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create strategy scheduler: %w", err)
 	}
-	bot.strategyScheduler = strategyScheduler
-	logger.Infof("[%s] ✓ Initialized Strategy Scheduler with %d strategies", config.ExchangeName, len(bot.strategyScheduler.List()))
+	bot.strategyScheduler.Store(strategyScheduler)
+	logger.Infof("[%s] ✓ Initialized Strategy Scheduler with %d strategies", config.ExchangeName, len(strategyScheduler.List()))
 
 	// Initial market data collection
 	logger.Infof("[%s] Initializing market data collection...", config.ExchangeName)
@@ -256,6 +269,9 @@ func (b *Bot) Start(buyAtLaunch bool) error {
 	logger.Infof("[%s] Starting bot...", b.Config.ExchangeName)
 
 	b.startedAt = time.Now()
+	if b.IsPaused() {
+		logger.Warnf("[%s] ⏸ Démarrage en pause (décidée avant l'arrêt) : aucun achat ni vente avant la reprise", b.Config.ExchangeName)
+	}
 	b.handleOrderCheck()
 	b.handlePriceCheck()
 	b.executeBuyStrategies()
@@ -272,32 +288,49 @@ func (b *Bot) Stop() {
 	close(b.done)
 }
 
-// Pause suspend le déclenchement de nouvelles stratégies (achats périodiques,
-// achats cron via l'arrêt du scheduler, et ventes). La surveillance des ordres
-// en cours et le suivi du prix max continuent de tourner.
+// Pause suspend tout nouvel ordre, achat comme vente, y compris après un redémarrage.
+// Les ordres déjà posés restent sur l'exchange et continuent d'être suivis, comme le
+// prix max des cycles.
+//
+// La pause prend effet même si elle ne peut pas être enregistrée ; l'erreur signale
+// alors qu'elle ne survivrait pas à un redémarrage.
 func (b *Bot) Pause() error {
-	if b.paused.Swap(true) {
-		return nil // déjà en pause
+	wasPaused := b.paused.Swap(true) // avant le verrou : effet immédiat
+
+	b.lifecycle.Lock()
+	defer b.lifecycle.Unlock()
+	if err := b.db.SetPaused(true); err != nil {
+		logger.Errorf("[%s] Pause active mais non enregistrée : %v", b.Config.ExchangeName, err)
+		return fmt.Errorf("pause active, mais elle sera perdue au redémarrage : %w", err)
+	}
+	if wasPaused {
+		return nil
 	}
 
 	logger.Infof("[%s] ⏸ Bot mis en pause (achats/ventes suspendus)", b.Config.ExchangeName)
-	if b.strategyScheduler != nil {
-		if err := b.strategyScheduler.Stop(); err != nil {
-			logger.Warnf("[%s] Échec de l'arrêt du scheduler lors de la pause : %v", b.Config.ExchangeName, err)
-		}
+	if err := b.strategyScheduler.Load().Stop(); err != nil {
+		logger.Warnf("[%s] Échec de l'arrêt du scheduler lors de la pause : %v", b.Config.ExchangeName, err)
 	}
 	return nil
 }
 
 // Resume relance le bot après une pause : recharge et redémarre le scheduler cron
-// (équivalent à un reload des stratégies) et réactive achats/ventes périodiques.
+// (équivalent à un reload des stratégies) et réactive achats/ventes périodiques. Si la
+// levée de la pause ne peut pas être enregistrée, le bot reste en pause.
 func (b *Bot) Resume() error {
-	if !b.paused.Swap(false) {
+	b.lifecycle.Lock()
+	defer b.lifecycle.Unlock()
+	if !b.paused.Load() {
 		return nil // n'était pas en pause
 	}
+	if err := b.db.SetPaused(false); err != nil {
+		logger.Errorf("[%s] Reprise refusée : %v", b.Config.ExchangeName, err)
+		return fmt.Errorf("le bot reste en pause : %w", err)
+	}
+	b.paused.Store(false)
 
 	logger.Infof("[%s] ▶️ Reprise du bot", b.Config.ExchangeName)
-	return b.ReloadStrategies()
+	return b.reloadStrategies()
 }
 
 // IsPaused indique si le bot est actuellement en pause.
@@ -329,7 +362,7 @@ func (b *Bot) ForceBuy() (string, error) {
 		return "", fmt.Errorf("aucune stratégie activée")
 	}
 
-	res, err := b.strategyScheduler.GetStrategyManager().ExecuteForcedBuyStrategy(*target)
+	res, err := b.strategyScheduler.Load().GetStrategyManager().ExecuteForcedBuyStrategy(*target)
 	if err != nil {
 		return "", err
 	}
@@ -411,7 +444,9 @@ func (b *Bot) run() {
 	logger.Infof("[%s] Starting cron-based strategy scheduler...", b.Config.ExchangeName)
 
 	// Start the strategy scheduler with real cron
-	err := b.strategyScheduler.Start()
+	b.lifecycle.Lock()
+	err := b.startScheduler()
+	b.lifecycle.Unlock()
 	if err != nil {
 		logger.Fatalf("Failed to start strategy scheduler: %v", err)
 		return
@@ -428,11 +463,10 @@ func (b *Bot) run() {
 		case <-b.done:
 			logger.Infof("[%s] Bot stopping gracefully", b.Config.ExchangeName)
 			// Stop the strategy scheduler
-			if b.strategyScheduler != nil {
-				err := b.strategyScheduler.Stop()
-				if err != nil {
-					logger.Errorf("Failed to stop strategy scheduler: %v", err)
-				}
+			b.lifecycle.Lock()
+			defer b.lifecycle.Unlock()
+			if err := b.strategyScheduler.Load().Stop(); err != nil {
+				logger.Errorf("Failed to stop strategy scheduler: %v", err)
 			}
 			return
 		case <-checkTicker.C:
@@ -508,7 +542,7 @@ func (b *Bot) executeSellStrategies(currentPrice float64) {
 		return
 	}
 
-	strategyManager := b.strategyScheduler.GetStrategyManager()
+	strategyManager := b.strategyScheduler.Load().GetStrategyManager()
 
 	for _, strategy := range strategies {
 		logger.Debugf("[%s] Checking sell signals for strategy: %s", b.Config.ExchangeName, strategy.Name)
@@ -539,7 +573,7 @@ func (b *Bot) executeBuyStrategies() {
 		return
 	}
 
-	strategyManager := b.strategyScheduler.GetStrategyManager()
+	strategyManager := b.strategyScheduler.Load().GetStrategyManager()
 
 	for _, strategy := range strategies {
 		// On ne gère ici que les stratégies périodiques activées.
@@ -548,7 +582,11 @@ func (b *Bot) executeBuyStrategies() {
 		}
 
 		// Le délai minimum entre deux achats est vérifié par ExecuteBuyStrategy.
-		if err := strategyManager.ExecuteBuyStrategy(strategy); err != nil {
+		err := strategyManager.ExecuteBuyStrategy(strategy)
+		if errors.Is(err, scheduler.ErrPaused) {
+			return // pause décidée pendant ce tour
+		}
+		if err != nil {
 			logger.Errorf("[%s] Failed to execute periodic buy strategy %s: %v", b.Config.ExchangeName, strategy.Name, err)
 		}
 	}
@@ -558,7 +596,7 @@ func (b *Bot) handleOrderCheck() {
 	logger.Debug("Checking orders...")
 
 	// Même en pause : on ne fait que relire les ordres dont le sort est inconnu.
-	if err := b.strategyScheduler.GetStrategyManager().ReconcileOrders(); err != nil {
+	if err := b.strategyScheduler.Load().GetStrategyManager().ReconcileOrders(); err != nil {
 		logger.Errorf("[%s] %v", b.Config.ExchangeName, err)
 	}
 
@@ -842,16 +880,27 @@ func (b *Bot) ShowStatistics() {
 	}
 }
 
-// ReloadStrategies reloads all strategies from database
+// startScheduler lance le planificateur cron, sauf en pause. lifecycle tenu.
+func (b *Bot) startScheduler() error {
+	if b.paused.Load() {
+		return nil
+	}
+	return b.strategyScheduler.Load().Start()
+}
+
+// ReloadStrategies reloads all strategies from database. En pause, les stratégies sont
+// relues mais le cron ne repart qu'à la reprise.
 func (b *Bot) ReloadStrategies() error {
+	b.lifecycle.Lock()
+	defer b.lifecycle.Unlock()
+	return b.reloadStrategies()
+}
+
+func (b *Bot) reloadStrategies() error {
 	logger.Infof("[%s] Reloading strategies...", b.Config.ExchangeName)
 
-	if b.strategyScheduler == nil {
-		return fmt.Errorf("strategy scheduler not initialized")
-	}
-
 	// Stop the current scheduler with timeout handling
-	stopErr := b.strategyScheduler.Stop()
+	stopErr := b.strategyScheduler.Load().Stop()
 	if stopErr != nil {
 		logger.Warnf("Warning: Failed to stop strategy scheduler gracefully: %v", stopErr)
 		// Continue anyway - we'll try to restart
@@ -874,10 +923,10 @@ func (b *Bot) ReloadStrategies() error {
 	}
 
 	// Replace the old scheduler with the new one
-	b.strategyScheduler = strategyScheduler
+	b.strategyScheduler.Store(strategyScheduler)
 
 	// Start the new scheduler with fresh strategies from database
-	err = b.strategyScheduler.Start()
+	err = b.startScheduler()
 	if err != nil {
 		logger.Errorf("Failed to start new strategy scheduler: %v", err)
 		return err

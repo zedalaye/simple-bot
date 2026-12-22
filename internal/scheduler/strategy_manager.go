@@ -106,6 +106,9 @@ func (sm *StrategyManager) validateAndPrepareStrategy(strategy database.Strategy
 func (sm *StrategyManager) ExecuteBuyStrategy(strategy database.Strategy) error {
 	sm.gate.mu.Lock()
 	defer sm.gate.mu.Unlock()
+	if sm.gate.paused() {
+		return ErrPaused
+	}
 
 	// En mode périodique, le délai entre achats se vérifie verrou tenu : un achat
 	// manuel a pu passer juste avant.
@@ -202,6 +205,9 @@ type ForcedBuyResult struct {
 func (sm *StrategyManager) ExecuteForcedBuyStrategy(strategy database.Strategy) (ForcedBuyResult, error) {
 	sm.gate.mu.Lock()
 	defer sm.gate.mu.Unlock()
+	if sm.gate.paused() {
+		return ForcedBuyResult{}, ErrPaused
+	}
 	if err := sm.reconcile(); err != nil {
 		return ForcedBuyResult{}, err
 	}
