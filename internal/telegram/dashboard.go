@@ -3,6 +3,8 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -106,6 +108,46 @@ type dashboardBot struct {
 	// lastMessageID : id du dernier message-dashboard envoyé/édité, pour pouvoir
 	// le transformer en bannière « arrêté » au shutdown.
 	lastMessageID atomic.Int64
+
+	// pendingBuy : confirmation d'achat en attente. Accédé par la seule boucle de polling.
+	pendingBuy buyConfirmation
+}
+
+// buyConfirmTTL : au-delà, une confirmation d'achat est périmée. Le prix a bougé, et un
+// clic resté en file pendant une coupure ne doit pas acheter à la reprise.
+const buyConfirmTTL = 2 * time.Minute
+
+// buyConfirmation lie le bouton « Confirmer l'achat » à la question qui l'a fait
+// apparaître : un seul clic, sur ce message, dans le délai. Gardée en mémoire, elle ne
+// survit pas à un redémarrage.
+type buyConfirmation struct {
+	nonce     string
+	messageID int
+	expires   time.Time
+}
+
+const buyConfirmPrefix = "buy_confirm:"
+
+// askBuy prépare une confirmation, qui remplace la précédente.
+func (b *dashboardBot) askBuy(messageID int) (callbackData string) {
+	var raw [16]byte
+	_, _ = rand.Read(raw[:]) // ne renvoie jamais d'erreur
+	b.pendingBuy = buyConfirmation{
+		nonce:     hex.EncodeToString(raw[:]),
+		messageID: messageID,
+		expires:   time.Now().Add(buyConfirmTTL),
+	}
+	return buyConfirmPrefix + b.pendingBuy.nonce
+}
+
+// takeBuy consomme la confirmation en attente et dit si le clic y correspond.
+func (b *dashboardBot) takeBuy(nonce string, messageID int) bool {
+	p := b.pendingBuy
+	if p.nonce == "" || nonce != p.nonce || messageID != p.messageID {
+		return false
+	}
+	b.pendingBuy = buyConfirmation{}
+	return time.Now().Before(p.expires)
 }
 
 // ===============================
@@ -150,13 +192,13 @@ func (b *dashboardBot) getUpdates(ctx context.Context) ([]tgUpdate, error) {
 	url := fmt.Sprintf("https://api.telegram.org/bot%s/getUpdates", b.token)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, hideToken(err, b.token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, hideToken(err, b.token)
 	}
 	defer resp.Body.Close()
 
@@ -167,7 +209,7 @@ func (b *dashboardBot) getUpdates(ctx context.Context) ([]tgUpdate, error) {
 		Result      []tgUpdate `json:"result"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
+		return nil, hideToken(err, b.token)
 	}
 	if !result.OK {
 		// Ex. 409 Conflict : un autre process interroge getUpdates avec le même
@@ -200,7 +242,7 @@ func (b *dashboardBot) handleUpdate(u tgUpdate) {
 		if fmt.Sprint(cq.Message.Chat.ID) != b.chatID {
 			return
 		}
-		b.handleCallback(cq.ID, cq.Data, cq.Message.MessageID)
+		b.handleCallback(cq.Data, cq.Message.MessageID)
 		b.answerCallback(cq.ID)
 	}
 }
@@ -250,7 +292,7 @@ func (b *dashboardBot) handleCommand(text string) {
 	}
 }
 
-func (b *dashboardBot) handleCallback(callbackID, data string, messageID int) {
+func (b *dashboardBot) handleCallback(data string, messageID int) {
 	// Le message édité devient le dashboard courant (pour la bannière d'arrêt).
 	b.lastMessageID.Store(int64(messageID))
 
@@ -264,16 +306,25 @@ func (b *dashboardBot) handleCallback(callbackID, data string, messageID int) {
 
 	case "buy":
 		// Étape 1/2 : on demande confirmation (un achat manuel engage de l'argent réel).
-		kb := confirmBuyKeyboard()
-		b.edit(messageID, "🛒 Confirmer un achat manuel ?\n\nUn ordre d'achat maker (taille dynamique) sera posé sous le prix courant, hors condition RSI et hors cooldown.\n⚠️ Argent réel.", &kb)
+		kb := confirmBuyKeyboard(b.askBuy(messageID))
+		b.edit(messageID, "🛒 Confirmer un achat manuel ?\n\nUn ordre d'achat maker (taille dynamique) sera posé sous le prix courant, hors condition RSI et hors cooldown.\n⚠️ Argent réel. Confirmation valable 2 minutes.", &kb)
 		return
 
-	case "buy_confirm":
-		// Étape 2/2 : exécution effective.
+	case "annuler":
+		b.pendingBuy = buyConfirmation{}
+	}
+
+	if nonce, ok := strings.CutPrefix(data, buyConfirmPrefix); ok || data == "buy_confirm" {
+		// Étape 2/2 : exécution effective. Un clic rejoué, tardif ou antérieur à cette
+		// version (« buy_confirm » seul) n'achète rien.
 		kb := backKeyboard()
-		msg, err := b.dash.BuyNow("tg-" + callbackID)
+		if !b.takeBuy(nonce, messageID) {
+			b.edit(messageID, "⏱ Confirmation expirée ou déjà utilisée : aucun achat déclenché par ce clic.\nPour acheter, repasse par le bouton 🛒 Acheter.", &kb)
+			return
+		}
+		msg, err := b.dash.BuyNow("tg-" + nonce)
 		if err != nil {
-			b.edit(messageID, "⚠️ Achat impossible : "+err.Error(), &kb)
+			b.edit(messageID, "⚠️ Achat non confirmé : "+err.Error(), &kb)
 			return
 		}
 		b.edit(messageID, msg, &kb)
@@ -448,9 +499,9 @@ func mainKeyboard(paused bool) inlineKeyboard {
 }
 
 // confirmBuyKeyboard : confirmation à deux temps d'un achat manuel (argent réel).
-func confirmBuyKeyboard() inlineKeyboard {
+func confirmBuyKeyboard(confirm string) inlineKeyboard {
 	return inlineKeyboard{InlineKeyboard: [][]inlineButton{
-		{{Text: "✅ Confirmer l'achat", CallbackData: "buy_confirm"}, {Text: "❌ Annuler", CallbackData: "annuler"}},
+		{{Text: "✅ Confirmer l'achat", CallbackData: confirm}, {Text: "❌ Annuler", CallbackData: "annuler"}},
 	}}
 }
 
@@ -559,26 +610,26 @@ func (b *dashboardBot) setMyCommands() {
 func (b *dashboardBot) apiCall(method string, payload any) ([]byte, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return nil, hideToken(err, b.token)
 	}
 
 	url := fmt.Sprintf("https://api.telegram.org/bot%s/%s", b.token, method)
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, hideToken(err, b.token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, hideToken(err, b.token)
 	}
 	defer resp.Body.Close()
 
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		// Le corps de réponse Telegram contient la description de l'erreur.
-		return data, fmt.Errorf("telegram %s : status %d (%s)", method, resp.StatusCode, strings.TrimSpace(string(data)))
+		return data, hideToken(fmt.Errorf("telegram %s : status %d (%s)", method, resp.StatusCode, strings.TrimSpace(string(data))), b.token)
 	}
 	return data, nil
 }
