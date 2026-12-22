@@ -74,12 +74,15 @@ func New(cfg Config, store *Store) *Server {
 //
 // Tous les événements passent par ici — ceux du bot comme ceux que le relay
 // produit lui-même — pour qu'aucun ne puisse être stocké sans être notifié.
-func (s *Server) recordEvent(e contract.Event) StoredEvent {
-	stored := s.store.AppendEvent(e)
+func (s *Server) recordEvent(e contract.Event) (StoredEvent, error) {
+	stored, err := s.store.AppendEvent(e)
+	if err != nil {
+		return stored, err
+	}
 	// En arrière-plan : le bot attend la réponse de l'ingestion, il n'a pas à
 	// patienter le temps que le service de push réponde.
 	go s.pusher.Broadcast(e)
-	return stored
+	return stored, nil
 }
 
 // Handler construit le routeur du relay.
@@ -148,7 +151,7 @@ func (s *Server) checkSilence() {
 
 		switch {
 		case isSilent && !alreadyAlerted:
-			s.recordEvent(contract.Event{
+			_, _ = s.recordEvent(contract.Event{
 				Instance: instance,
 				At:       s.nowFunc().UTC(),
 				Kind:     contract.KindBotSilent,
@@ -159,7 +162,7 @@ func (s *Server) checkSilence() {
 			logger.Errorf("relay: instance %s muette depuis %v", instance, silentFor.Round(time.Second))
 
 		case !isSilent && alreadyAlerted:
-			s.recordEvent(contract.Event{
+			_, _ = s.recordEvent(contract.Event{
 				Instance: instance,
 				At:       s.nowFunc().UTC(),
 				Kind:     contract.KindBotSilent,
@@ -185,7 +188,10 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.store.PutSnapshot(snap)
+	if err := s.store.PutSnapshot(snap); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// La réponse est le seul canal entrant vers le bot : on y glisse les
 	// commandes en attente.
@@ -204,7 +210,11 @@ func (s *Server) handleEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored := s.recordEvent(e)
+	stored, err := s.recordEvent(e)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusAccepted, map[string]int64{"seq": stored.Seq})
 }
 

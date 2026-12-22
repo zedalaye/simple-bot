@@ -3,6 +3,7 @@ package relayserver
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -19,6 +20,17 @@ const eventHistory = 200
 // une commande émise pendant que le bot était éteint serait rejouée à son retour,
 // des heures plus tard, alors qu'elle n'a plus de sens.
 const commandTTL = 15 * time.Minute
+
+// Plafonds : très au-dessus d'un usage normal, ils empêchent le détenteur d'un jeton de
+// remplir la mémoire du relay.
+const (
+	maxSubscriptions  = 20
+	maxInstances      = 20
+	maxCommands       = 50 // conservées par instance, les plus récentes
+	maxInstanceLength = 64
+)
+
+var errTooManyInstances = errors.New("nom d'instance invalide ou trop d'instances")
 
 // StoredEvent est un événement reçu, augmenté de quoi le paginer.
 type StoredEvent struct {
@@ -98,20 +110,28 @@ func NewStore() *Store {
 
 // AddSubscription enregistre un abonnement push. L'endpoint sert de clé : se
 // réabonner depuis le même navigateur remplace l'entrée au lieu de la dupliquer.
-func (s *Store) AddSubscription(sub Subscription) {
+//
+// Au plafond, un nouvel abonnement est refusé plutôt que d'en évincer un : les
+// téléphones déjà abonnés doivent continuer à recevoir les alertes.
+func (s *Store) AddSubscription(sub Subscription) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// L'application renvoie son abonnement à chaque ouverture : un abonnement
 	// inchangé garde sa date d'origine et n'occasionne aucune écriture.
-	if prev, ok := s.subscriptions[sub.Endpoint]; ok && prev.Keys == sub.Keys {
-		return
+	prev, known := s.subscriptions[sub.Endpoint]
+	if known && prev.Keys == sub.Keys {
+		return nil
+	}
+	if !known && len(s.subscriptions) >= maxSubscriptions {
+		return fmt.Errorf("plafond de %d abonnements atteint", maxSubscriptions)
 	}
 	if sub.CreatedAt.IsZero() {
 		sub.CreatedAt = time.Now()
 	}
 	s.subscriptions[sub.Endpoint] = sub
 	s.saveSubscriptionsLocked()
+	return nil
 }
 
 // RemoveSubscription oublie un abonnement, sur désinscription volontaire ou
@@ -139,22 +159,28 @@ func (s *Store) Subscriptions() []Subscription {
 	return out
 }
 
-func (s *Store) get(instance string) *instanceState {
+func (s *Store) get(instance string) (*instanceState, error) {
 	st, ok := s.instances[instance]
 	if !ok {
+		if len(instance) > maxInstanceLength || len(s.instances) >= maxInstances {
+			return nil, errTooManyInstances
+		}
 		st = &instanceState{}
 		s.instances[instance] = st
 	}
-	return st
+	return st, nil
 }
 
 // PutSnapshot enregistre l'état d'une instance et enregistre les acquittements
 // qui l'accompagnent.
-func (s *Store) PutSnapshot(snap contract.Snapshot) {
+func (s *Store) PutSnapshot(snap contract.Snapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	st := s.get(snap.Instance)
+	st, err := s.get(snap.Instance)
+	if err != nil {
+		return err
+	}
 	st.snapshot = &snap
 	st.receivedAt = time.Now()
 
@@ -170,6 +196,7 @@ func (s *Store) PutSnapshot(snap contract.Snapshot) {
 			cmd.Error = ack.Error
 		}
 	}
+	return nil
 }
 
 // Snapshot retourne le dernier état connu d'une instance et la date de réception.
@@ -197,11 +224,14 @@ func (s *Store) Instances() []string {
 }
 
 // AppendEvent enregistre un événement et retourne sa forme stockée.
-func (s *Store) AppendEvent(e contract.Event) StoredEvent {
+func (s *Store) AppendEvent(e contract.Event) (StoredEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	st := s.get(e.Instance)
+	st, err := s.get(e.Instance)
+	if err != nil {
+		return StoredEvent{}, err
+	}
 	st.seq++
 	stored := StoredEvent{Seq: st.seq, ReceivedAt: time.Now(), Event: e}
 
@@ -209,7 +239,7 @@ func (s *Store) AppendEvent(e contract.Event) StoredEvent {
 	if len(st.events) > eventHistory {
 		st.events = st.events[len(st.events)-eventHistory:]
 	}
-	return stored
+	return stored, nil
 }
 
 // Events retourne les événements d'une instance dont le numéro de séquence est
@@ -248,8 +278,14 @@ func (s *Store) EnqueueCommand(instance, action string) (*CommandState, error) {
 	defer s.mu.Unlock()
 
 	cmd := &CommandState{ID: id, Action: action, CreatedAt: time.Now()}
-	st := s.get(instance)
+	st, err := s.get(instance)
+	if err != nil {
+		return nil, err
+	}
 	st.commands = append(st.commands, cmd)
+	if len(st.commands) > maxCommands {
+		st.commands = slices.Clone(st.commands[len(st.commands)-maxCommands:])
+	}
 	return cmd, nil
 }
 

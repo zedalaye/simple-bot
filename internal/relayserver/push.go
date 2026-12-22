@@ -1,9 +1,14 @@
 package relayserver
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
@@ -24,6 +29,47 @@ import (
 //
 // C'est le service de push, et non le relay, qui gère la file d'attente quand le
 // téléphone est éteint ou hors ligne.
+
+// pushTimeout borne chaque envoi : un service qui ne répond pas ne doit pas retenir
+// indéfiniment une connexion du relay.
+const pushTimeout = 10 * time.Second
+
+// pushHosts : services de push des navigateurs. Le relay n'émet de requête que vers
+// eux, jamais vers une adresse choisie librement par l'auteur d'un abonnement. Un
+// point initial autorise tous les sous-domaines.
+var pushHosts = []string{
+	"fcm.googleapis.com",         // Chrome, Edge Android, Samsung Internet
+	".push.services.mozilla.com", // Firefox
+	".push.apple.com",            // Safari
+	".notify.windows.com",        // Edge
+}
+
+const (
+	maxEndpointLen = 2048
+	maxPushKeyLen  = 256
+)
+
+// validate refuse un abonnement incomplet, démesuré ou visant autre chose qu'un
+// service de push connu, en HTTPS sur le port standard.
+func (sub Subscription) validate() error {
+	if sub.Endpoint == "" || sub.Keys.Auth == "" || sub.Keys.P256dh == "" {
+		return errors.New("abonnement incomplet")
+	}
+	if len(sub.Endpoint) > maxEndpointLen || len(sub.Keys.Auth) > maxPushKeyLen || len(sub.Keys.P256dh) > maxPushKeyLen {
+		return errors.New("abonnement trop long")
+	}
+	u, err := url.Parse(sub.Endpoint)
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return errors.New("adresse d'abonnement invalide")
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, known := range pushHosts {
+		if host == known || (known[0] == '.' && strings.HasSuffix(host, known)) {
+			return nil
+		}
+	}
+	return errors.New("service de push inconnu")
+}
 
 // pushTTL : durée pendant laquelle le service de push conserve un message non
 // remis. Au-delà d'une journée, une alerte de trading n'a plus d'intérêt.
@@ -46,12 +92,17 @@ func (c PushConfig) Enabled() bool { return c.PublicKey != "" && c.PrivateKey !=
 
 // Pusher diffuse les événements vers les abonnements enregistrés.
 type Pusher struct {
-	cfg   PushConfig
-	store *Store
+	cfg    PushConfig
+	store  *Store
+	client *http.Client
 }
 
 func NewPusher(cfg PushConfig, store *Store) *Pusher {
-	return &Pusher{cfg: cfg, store: store}
+	return &Pusher{cfg: cfg, store: store, client: &http.Client{
+		Timeout: pushTimeout,
+		// Une redirection mènerait hors des services connus.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 // pushPayload est ce que reçoit le service worker. Volontairement compact : les
@@ -94,9 +145,13 @@ func (p *Pusher) Broadcast(e contract.Event) {
 		return
 	}
 
+	// En parallèle : un service lent ne retarde pas les alertes des autres téléphones.
+	var wg sync.WaitGroup
 	for _, sub := range subs {
-		p.send(body, sub, urgencyFor(e.Level))
+		// Une copie par envoi : webpush-go écrit son remplissage à la suite du message.
+		wg.Go(func() { p.send(bytes.Clone(body), sub, urgencyFor(e.Level)) })
 	}
+	wg.Wait()
 }
 
 func (p *Pusher) send(body []byte, sub Subscription, urgency webpush.Urgency) {
@@ -104,6 +159,7 @@ func (p *Pusher) send(body []byte, sub Subscription, urgency webpush.Urgency) {
 		Endpoint: sub.Endpoint,
 		Keys:     webpush.Keys{Auth: sub.Keys.Auth, P256dh: sub.Keys.P256dh},
 	}, &webpush.Options{
+		HTTPClient:      p.client,
 		Subscriber:      p.cfg.Subscriber,
 		VAPIDPublicKey:  p.cfg.PublicKey,
 		VAPIDPrivateKey: p.cfg.PrivateKey,
@@ -111,6 +167,10 @@ func (p *Pusher) send(body []byte, sub Subscription, urgency webpush.Urgency) {
 		Urgency:         urgency,
 	})
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err // l'URL complète vaut jeton d'envoi, cf. shortEndpoint
+		}
 		logger.Errorf("push: envoi impossible vers %s : %v", shortEndpoint(sub.Endpoint), err)
 		return
 	}
@@ -165,12 +225,15 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &sub) {
 		return
 	}
-	if sub.Endpoint == "" || sub.Keys.Auth == "" || sub.Keys.P256dh == "" {
-		writeError(w, http.StatusBadRequest, "abonnement incomplet")
+	if err := sub.validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	s.store.AddSubscription(sub)
+	if err := s.store.AddSubscription(sub); err != nil {
+		logger.Errorf("push: %v", err)
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	logger.Infof("push: abonnement enregistré (%s)", shortEndpoint(sub.Endpoint))
 	writeJSON(w, http.StatusCreated, map[string]string{"status": "abonné"})
 }

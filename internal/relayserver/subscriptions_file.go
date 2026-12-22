@@ -59,9 +59,11 @@ func (s *Store) PersistSubscriptions(path, vapidPublicKey string) error {
 			len(loaded.Subscriptions))
 	default:
 		for _, sub := range loaded.Subscriptions {
-			if sub.Endpoint != "" {
-				s.subscriptions[sub.Endpoint] = sub
+			if err := sub.validate(); err != nil || len(s.subscriptions) >= maxSubscriptions {
+				logger.Errorf("push: abonnement enregistré écarté (%s) : %v", shortEndpoint(sub.Endpoint), err)
+				continue
 			}
+			s.subscriptions[sub.Endpoint] = sub
 		}
 		logger.Infof("push: %d abonnement(s) rechargé(s) depuis %s", len(s.subscriptions), path)
 	}
