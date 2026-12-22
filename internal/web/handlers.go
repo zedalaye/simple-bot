@@ -328,7 +328,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Page d'erreur générique
 	handleError := func(c *gin.Context, title, active, errMsg string) {
-		c.HTML(http.StatusInternalServerError, "error_index", gin.H{
+		renderPage(c, http.StatusInternalServerError, "error_index", gin.H{
 			"title":    makeTitle(exchangeName, title),
 			"exchange": exchangeName,
 			"active":   active,
@@ -344,7 +344,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			return
 		}
 
-		c.HTML(http.StatusOK, "dashboard_index", gin.H{
+		renderPage(c, http.StatusOK, "dashboard_index", gin.H{
 			"title":       makeTitle(exchangeName, "Dashboard"),
 			"exchange":    exchangeName,
 			"active":      "dashboard",
@@ -367,7 +367,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			handleError(c, "Erreur - Ordres", "orders", "Failed to get orders: "+err.Error())
 			return
 		}
-		c.HTML(http.StatusOK, "orders_index", gin.H{
+		renderPage(c, http.StatusOK, "orders_index", gin.H{
 			"title":      makeTitle(exchangeName, pageTitle),
 			"exchange":   exchangeName,
 			"active":     "orders",
@@ -398,7 +398,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			handleError(c, "Erreur - Cycles", "cycles", "Failed to get cycles: "+err.Error())
 			return
 		}
-		c.HTML(http.StatusOK, "cycles_index", gin.H{
+		renderPage(c, http.StatusOK, "cycles_index", gin.H{
 			"title":      makeTitle(exchangeName, titleSuffix),
 			"exchange":   exchangeName,
 			"active":     "cycles",
@@ -438,7 +438,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			return
 		}
 
-		c.HTML(http.StatusOK, "strategies_index", gin.H{
+		renderPage(c, http.StatusOK, "strategies_index", gin.H{
 			"title":      makeTitle(exchangeName, "Stratégies"),
 			"exchange":   exchangeName,
 			"active":     "strategies",
@@ -448,7 +448,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Create new strategy form
 	router.GET("/strategies/new", func(c *gin.Context) {
-		c.HTML(http.StatusOK, "strategies_new", gin.H{
+		renderPage(c, http.StatusOK, "strategies_new", gin.H{
 			"title":       makeTitle(exchangeName, "Nouvelle Stratégie"),
 			"exchange":    exchangeName,
 			"active":      "strategies",
@@ -628,7 +628,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 			return
 		}
 
-		c.HTML(http.StatusOK, "strategies_edit", gin.H{
+		renderPage(c, http.StatusOK, "strategies_edit", gin.H{
 			"title":       makeTitle(exchangeName, "Modifier Stratégie"),
 			"exchange":    exchangeName,
 			"active":      "strategies",
@@ -850,7 +850,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Vue des logs (le webui lit le fichier LOG_FILE écrit par le bot, partagé via le volume db/)
 	router.GET("/logs", func(c *gin.Context) {
-		c.HTML(http.StatusOK, "logs_index", gin.H{
+		renderPage(c, http.StatusOK, "logs_index", gin.H{
 			"title":      makeTitle(exchangeName, "Logs"),
 			"exchange":   exchangeName,
 			"active":     "logs",
@@ -860,7 +860,7 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 
 	// Assistant IA : page de chat conseiller (analyse + backtest via Claude)
 	router.GET("/chat", func(c *gin.Context) {
-		c.HTML(http.StatusOK, "chat_index", gin.H{
+		renderPage(c, http.StatusOK, "chat_index", gin.H{
 			"title":     makeTitle(exchangeName, "Assistant"),
 			"exchange":  exchangeName,
 			"active":    "chat",
@@ -1208,6 +1208,9 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 // Middleware pour ajouter les headers de sécurité
 func securityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
+		nonce := newNonce()
+		c.Set(nonceKey, nonce)
+		c.Header("Content-Security-Policy", contentSecurityPolicy(nonce))
 		c.Header("X-Frame-Options", "DENY")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-XSS-Protection", "1; mode=block")
@@ -1235,6 +1238,7 @@ func SetupServer(exchangeName, tradingPair string, db *database.DB, rootDir, log
 
 	// Servir les fichiers statiques si nécessaire
 	router.Static("/static", filepath.Join(rootDir, "static"))
+	router.StaticFS("/assets", assets())
 
 	// Initialiser le client bot
 	client := NewBotClient()

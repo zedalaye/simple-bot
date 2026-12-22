@@ -27,7 +27,7 @@
                                     </div>
                                     <div class="col-md-4">
                                         <label for="algorithm" class="form-label">Algorithme *</label>
-                                        <select class="form-select" id="algorithm" name="algorithm" required onchange="updateAlgorithmFields()">
+                                        <select class="form-select" id="algorithm" name="algorithm" required>
                                             <option value="">Sélectionner un algorithme</option>
                                             <option value="rsi_dca" {{if eq .strategy.AlgorithmName "rsi_dca"}}selected{{end}}>RSI DCA (Dollar Cost Averaging)</option>
                                             <option value="macd_cross" {{if eq .strategy.AlgorithmName "macd_cross"}}selected{{end}}>MACD Crossover</option>
@@ -54,7 +54,7 @@
                                 <div class="row mb-3">
                                     <div class="col-md-4">
                                         <label for="trigger_mode" class="form-label">Déclenchement des achats *</label>
-                                        <select class="form-select" id="trigger_mode" name="trigger_mode" onchange="toggleTriggerMode()">
+                                        <select class="form-select" id="trigger_mode" name="trigger_mode">
                                             <option value="cron" {{if not (gt .strategy.BuyIntervalSeconds 0)}}selected{{end}}>Heure fixe (cron)</option>
                                             <option value="interval" {{if gt .strategy.BuyIntervalSeconds 0}}selected{{end}}>Périodique (intervalle)</option>
                                         </select>
@@ -63,7 +63,7 @@
                                     <div class="col-md-8" id="trigger-cron-field">
                                         <label for="cron" class="form-label">Expression Cron *</label>
                                         <input type="text" class="form-control" id="cron" name="cron" value="{{.strategy.CronExpression}}"
-                                               placeholder="0 */4 * * *" onchange="updateCronDescription()">
+                                               placeholder="0 */4 * * *">
                                         <div class="form-text" id="cron-description">Format: minute heure jour mois jour-semaine</div>
                                     </div>
                                     <div class="col-md-8" id="trigger-interval-field" style="display: none;">
@@ -179,7 +179,7 @@
                                     <div class="col-12">
                                         <div class="form-check form-switch">
                                             <input class="form-check-input" type="checkbox" id="trend_filter_enabled" name="trend_filter_enabled"
-                                                   {{if .strategy.TrendFilterEnabled}}checked{{end}} onchange="toggleTrendFilter()">
+                                                   {{if .strategy.TrendFilterEnabled}}checked{{end}}>
                                             <label class="form-check-label" for="trend_filter_enabled">
                                                 Activer le filtre de tendance (bloque les achats si EMA rapide &lt; EMA lente)
                                             </label>
@@ -216,7 +216,7 @@
                                     <div class="col-12">
                                         <div class="form-check form-switch">
                                             <input class="form-check-input" type="checkbox" id="dynamic_sizing_enabled" name="dynamic_sizing_enabled"
-                                                   {{if .strategy.DynamicSizingEnabled}}checked{{end}} onchange="toggleDynamicSizing()">
+                                                   {{if .strategy.DynamicSizingEnabled}}checked{{end}}>
                                             <label class="form-check-label" for="dynamic_sizing_enabled">
                                                 Activer la taille d'ordre dynamique (petit ordre au sommet, gros ordre au creux)
                                             </label>
@@ -349,7 +349,7 @@
 
                                 <!-- Submit -->
                                 <div class="d-grid gap-2 d-md-flex justify-content-md-end mt-4">
-                                    <button type="button" class="btn btn-outline-secondary me-md-2" onclick="window.history.back()">Annuler</button>
+                                    <button type="button" class="btn btn-outline-secondary me-md-2" id="form-cancel">Annuler</button>
                                     <button type="submit" class="btn {{.submitClass}}">
                                         <i class="fas fa-save"></i> {{.submitLabel}}
                                     </button>
@@ -363,7 +363,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{.nonce}}">
 function updateAlgorithmFields() {
     const algorithm = document.getElementById('algorithm').value;
     const rsiFields = document.getElementById('rsi-fields');
@@ -572,6 +572,13 @@ document.addEventListener('DOMContentLoaded', function() {
     updateCronDescription();
     toggleTrendFilter();
     toggleDynamicSizing();
+    // Pas d'attributs onclick/onchange : la CSP les refuse.
+    document.getElementById('algorithm').addEventListener('change', updateAlgorithmFields);
+    document.getElementById('trigger_mode').addEventListener('change', toggleTriggerMode);
+    document.getElementById('cron').addEventListener('change', updateCronDescription);
+    document.getElementById('trend_filter_enabled').addEventListener('change', toggleTrendFilter);
+    document.getElementById('dynamic_sizing_enabled').addEventListener('change', toggleDynamicSizing);
+    document.getElementById('form-cancel').addEventListener('click', () => window.history.back());
     document.getElementById('strategy-form').addEventListener('submit', onStrategySubmit);
 });
 </script>

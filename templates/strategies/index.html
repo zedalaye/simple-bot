@@ -28,12 +28,12 @@
                                     <i class="fas fa-ellipsis-v"></i>
                                 </button>
                                 <ul class="dropdown-menu">
-                                    <li><a class="dropdown-item" href="#" onclick="toggleStrategy({{.ID}})">
+                                    <li><a class="dropdown-item" href="#" data-strategy-toggle="{{.ID}}">
                                         {{if .Enabled}}Désactiver{{else}}Activer{{end}}
                                     </a></li>
                                     <li><a class="dropdown-item" href="/strategies/{{.ID}}/edit"><i class="fas fa-edit"></i> Modifier</a></li>
                                     <li><hr class="dropdown-divider"></li>
-                                    <li><a class="dropdown-item text-danger" href="#" onclick="deleteStrategy({{.ID}})">Supprimer</a></li>
+                                    <li><a class="dropdown-item text-danger" href="#" data-strategy-delete="{{.ID}}">Supprimer</a></li>
                                 </ul>
                             </div>
                         </div>
@@ -142,7 +142,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{.nonce}}">
 function toggleStrategy(id) {
     fetch(`/strategies/${id}/toggle`, {
         method: 'POST',
@@ -163,6 +163,16 @@ function toggleStrategy(id) {
         alert('Erreur lors de la modification de la stratégie');
     });
 }
+
+// Pas d'attributs onclick : la CSP les refuse.
+document.querySelectorAll('[data-strategy-toggle]').forEach(el => el.addEventListener('click', e => {
+    e.preventDefault();
+    toggleStrategy(el.dataset.strategyToggle);
+}));
+document.querySelectorAll('[data-strategy-delete]').forEach(el => el.addEventListener('click', e => {
+    e.preventDefault();
+    deleteStrategy(el.dataset.strategyDelete);
+}));
 
 function deleteStrategy(id) {
     if (confirm('Êtes-vous sûr de vouloir supprimer cette stratégie ?')) {

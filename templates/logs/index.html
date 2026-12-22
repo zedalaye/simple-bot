@@ -54,7 +54,7 @@
 </style>
 
 {{if .logFileSet}}
-<script>
+<script nonce="{{.nonce}}">
 (function () {
     const view = document.getElementById('log-view');
     const statusBadge = document.getElementById('log-status');
