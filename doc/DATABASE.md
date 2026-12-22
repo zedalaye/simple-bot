@@ -157,6 +157,39 @@ CREATE INDEX idx_candles_timestamp ON candles(timestamp);
 - Supports indicator calculations without repeated API calls
 - Enables backtesting and strategy validation
 
+### order_intents
+
+Every order is written here **before** it is sent, under a client order id (`clOrdId` on OKX) chosen by
+the bot. If the reply is lost or the bot stops, that id tells what became of the order.
+
+```sql
+CREATE TABLE order_intents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_order_id TEXT UNIQUE NOT NULL,   -- sent to the exchange as clOrdId
+    pair TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('BUY', 'SELL')),
+    strategy_id INTEGER NOT NULL,
+    cycle_id INTEGER,                       -- cycle to sell (sells only)
+    amount REAL NOT NULL,
+    price REAL NOT NULL,
+    target_price REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL DEFAULT 'OPEN',    -- OPEN, PLACED, ABANDONED
+    reason TEXT,                            -- why it was abandoned
+    order_id INTEGER,                       -- orders.id once recorded
+    request_id TEXT,                        -- manual buy request, unique unless abandoned
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+While a row is `OPEN`, **no other order is sent**: the bot asks the exchange about it at every check and
+alerts once. It becomes `PLACED` when the order is found, or `ABANDONED` when the exchange still does
+not know it three minutes after it was sent.
+
+### bot_state
+
+Key/value state kept across restarts. `paused` = `1` while the bot is paused.
+
 ### migrations
 
 Tracks database schema evolution.

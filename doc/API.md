@@ -368,6 +368,23 @@ Check system health and connectivity.
 }
 ```
 
+### Manual Buy
+
+**POST** `/api/buy`
+
+Places a maker buy order right away, ignoring the RSI condition and the delay between buys. Refused
+while the bot is paused or while the outcome of a previous order is unknown.
+
+The `Idempotency-Key` header is required (8 to 64 characters among `A-Z a-z 0-9 _ -`). Choose a new one
+for each buy you want, and send **the same one** when you retry: a given key buys at most once.
+
+```bash
+curl -X POST -H "Authorization: Bearer $WEBUI_PASSWORD" \
+     -H "Idempotency-Key: $(openssl rand -hex 16)" http://localhost:8080/api/buy
+```
+
+The bot's internal API (`POST /buy` on port 9090) has the same requirement.
+
 ### Reload Configuration
 
 There is no reload route on the web UI: it asks the bot to reload after each strategy change, through
