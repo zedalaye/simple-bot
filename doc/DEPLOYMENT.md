@@ -116,7 +116,8 @@ Then check:
 
 Nothing needs to be done on your phone. Each time the app opens, it sends its subscription to the
 relay again, so opening it once repairs a lost subscription (deleted volume, or the first deployment
-with this volume) or a changed VAPID pair. The event history is still lost on each redeployment.
+with this volume) or a changed VAPID pair. Changing `RELAY_API_TOKEN` drops every subscription taken
+with the old token: sign in again on each phone and it re-subscribes. The event history is still lost on each redeployment.
 
 Good to know:
 

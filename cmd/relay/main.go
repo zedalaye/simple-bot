@@ -73,7 +73,7 @@ func main() {
 	defer cancel()
 
 	store := relayserver.NewStore()
-	persistSubscriptions(store, os.Getenv("RELAY_DATA_DIR"), cfg.Push.PublicKey)
+	persistSubscriptions(store, os.Getenv("RELAY_DATA_DIR"), cfg.Push.PublicKey, cfg.APIToken)
 
 	srv := relayserver.New(cfg, store)
 	srv.StartWatchdog(ctx)
@@ -113,14 +113,14 @@ func main() {
 // lui, chaque redéploiement les oublierait alors que le téléphone se croit
 // toujours abonné. Un échec n'empêche pas le relay de démarrer : il dégrade
 // seulement la persistance, et le dire fort suffit.
-func persistSubscriptions(store *relayserver.Store, dataDir, vapidPublicKey string) {
+func persistSubscriptions(store *relayserver.Store, dataDir, vapidPublicKey, apiToken string) {
 	if dataDir == "" {
 		logger.Warn("RELAY_DATA_DIR non défini : les abonnements push ne survivront " +
 			"pas à un redémarrage du relay")
 		return
 	}
 	path := filepath.Join(dataDir, relayserver.SubscriptionsFileName)
-	if err := store.PersistSubscriptions(path, vapidPublicKey); err != nil {
+	if err := store.PersistSubscriptions(path, vapidPublicKey, apiToken); err != nil {
 		logger.Errorf("Abonnements push non persistés, ils ne survivront pas à un "+
 			"redémarrage : %v", err)
 	}

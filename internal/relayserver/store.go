@@ -95,10 +95,11 @@ type Store struct {
 	// pour une instance en particulier.
 	subscriptions map[string]Subscription // indexés par endpoint
 
-	// subsFile et vapidKey : renseignés par PersistSubscriptions. Vide = les
+	// subsFile, vapidKey, tokenHash : renseignés par PersistSubscriptions. Vide = les
 	// abonnements ne vivent qu'en mémoire (tests, relay lancé sans volume).
-	subsFile string
-	vapidKey string
+	subsFile  string
+	vapidKey  string
+	tokenHash string
 }
 
 func NewStore() *Store {

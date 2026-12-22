@@ -3,6 +3,7 @@ package relayserver
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,7 +19,7 @@ func testSubscription(endpoint string) Subscription {
 func persistentStore(t *testing.T, path, vapidKey string) *Store {
 	t.Helper()
 	store := NewStore()
-	if err := store.PersistSubscriptions(path, vapidKey); err != nil {
+	if err := store.PersistSubscriptions(path, vapidKey, apiToken); err != nil {
 		t.Fatalf("PersistSubscriptions : %v", err)
 	}
 	return store
@@ -69,6 +70,40 @@ func TestSubscriptionsDroppedWhenVAPIDKeyChanges(t *testing.T) {
 	}
 }
 
+// Changer le jeton d'API écarte les abonnements pris avec l'ancien ; un fichier d'une
+// version antérieure, qui ne dit pas quel jeton a servi, est conservé une fois.
+func TestSubscriptionsDroppedWhenAPITokenChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), SubscriptionsFileName)
+	open := func(token string) int {
+		store := NewStore()
+		if err := store.PersistSubscriptions(path, testVAPIDPublic, token); err != nil {
+			t.Fatal(err)
+		}
+		return len(store.Subscriptions())
+	}
+	legacy := `{"vapid_public_key":"` + testVAPIDPublic + `","subscriptions":[
+		{"endpoint":"https://fcm.googleapis.com/fcm/send/a","keys":{"auth":"a","p256dh":"b"}}]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := open("premier"); n != 1 {
+		t.Errorf("fichier antérieur : %d abonnement(s), want 1", n)
+	}
+	if n := open("premier"); n != 1 {
+		t.Errorf("même jeton : %d abonnement(s), want 1", n)
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "premier") {
+		t.Error("jeton écrit en clair")
+	}
+	if n := open("second"); n != 0 {
+		t.Errorf("jeton changé : %d abonnement(s), want 0", n)
+	}
+	if n := open("premier"); n != 0 {
+		t.Errorf("retour à l'ancien jeton : %d abonnement(s), want 0", n)
+	}
+}
+
 // L'application renvoie son abonnement à chaque ouverture : il ne doit ni se
 // dupliquer ni perdre sa date d'origine.
 func TestResubscribeKeepsCreationDate(t *testing.T) {
@@ -112,7 +147,7 @@ func TestPersistSubscriptionsCreatesFile(t *testing.T) {
 func TestPersistSubscriptionsReportsUnwritableDir(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "absent", SubscriptionsFileName)
 	store := NewStore()
-	if err := store.PersistSubscriptions(path, testVAPIDPublic); err == nil {
+	if err := store.PersistSubscriptions(path, testVAPIDPublic, apiToken); err == nil {
 		t.Fatal("aucune erreur pour un dossier inexistant")
 	}
 	// Le store reste utilisable, en mémoire.

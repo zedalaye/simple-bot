@@ -1,6 +1,8 @@
 package relayserver
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,21 +26,33 @@ const SubscriptionsFileName = "subscriptions.json"
 // relay redémarre avec une autre paire, ces abonnements sont inutilisables (le
 // service de push refuserait chaque envoi) et c'est à l'application de se
 // réabonner — ce qu'elle fait d'elle-même à l'ouverture.
+//
+// L'empreinte du jeton d'API l'est aussi : changer ce jeton sert à écarter quelqu'un
+// qui l'aurait eu, donc aussi les abonnements pris avec.
 type subscriptionsFile struct {
 	VAPIDPublicKey string         `json:"vapid_public_key"`
+	APITokenHash   string         `json:"api_token_hash,omitempty"`
 	Subscriptions  []Subscription `json:"subscriptions"`
+}
+
+// apiTokenHash : empreinte du jeton d'API, suffisante pour constater qu'il a changé.
+func apiTokenHash(token string) string {
+	sum := sha256.Sum256([]byte("relay-api-token:" + token))
+	return hex.EncodeToString(sum[:])
 }
 
 // PersistSubscriptions adosse les abonnements push à un fichier : ceux qu'il
 // contient sont rechargés, puis chaque abonnement ou désabonnement le réécrit.
 //
 // vapidPublicKey est la clé avec laquelle le relay signe ses envois. Les
-// abonnements enregistrés sous une autre clé sont écartés au chargement.
+// abonnements enregistrés sous une autre clé sont écartés au chargement, de même que
+// ceux pris avec un autre jeton d'API. Un fichier d'une version antérieure, sans
+// empreinte de jeton, est conservé et rattaché au jeton actuel.
 //
 // Le fichier est réécrit aussitôt : un dossier non inscriptible se révèle au
 // démarrage, pas au premier abonnement. En cas d'erreur, le store reste
 // utilisable — en mémoire seulement — et l'appelant décide quoi en dire.
-func (s *Store) PersistSubscriptions(path, vapidPublicKey string) error {
+func (s *Store) PersistSubscriptions(path, vapidPublicKey, apiToken string) error {
 	loaded, err := readSubscriptionsFile(path)
 	if err != nil {
 		return err
@@ -49,6 +63,7 @@ func (s *Store) PersistSubscriptions(path, vapidPublicKey string) error {
 
 	s.subsFile = path
 	s.vapidKey = vapidPublicKey
+	s.tokenHash = apiTokenHash(apiToken)
 
 	switch {
 	case loaded == nil:
@@ -57,6 +72,9 @@ func (s *Store) PersistSubscriptions(path, vapidPublicKey string) error {
 		logger.Errorf("push: la clé VAPID a changé, %d abonnement(s) enregistré(s) "+
 			"sous l'ancienne sont écartés ; l'application se réabonnera à sa prochaine ouverture",
 			len(loaded.Subscriptions))
+	case loaded.APITokenHash != "" && loaded.APITokenHash != s.tokenHash:
+		logger.Warnf("push: le jeton d'API a changé, %d abonnement(s) pris avec l'ancien "+
+			"sont écartés ; l'application se réabonnera après reconnexion", len(loaded.Subscriptions))
 	default:
 		for _, sub := range loaded.Subscriptions {
 			if err := sub.validate(); err != nil || len(s.subscriptions) >= maxSubscriptions {
@@ -114,6 +132,7 @@ func (s *Store) saveSubscriptionsLocked() {
 func (s *Store) writeSubscriptionsLocked() error {
 	f := subscriptionsFile{
 		VAPIDPublicKey: s.vapidKey,
+		APITokenHash:   s.tokenHash,
 		Subscriptions:  make([]Subscription, 0, len(s.subscriptions)),
 	}
 	for _, sub := range s.subscriptions {
