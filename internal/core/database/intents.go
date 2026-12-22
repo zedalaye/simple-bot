@@ -34,36 +34,41 @@ type OrderIntent struct {
 	Price         float64
 	TargetPrice   float64 // cible du cycle à créer (achat uniquement)
 	Status        IntentStatus
-	OrderID       int // orders.id une fois l'ordre enregistré
+	OrderID       int    // orders.id une fois l'ordre enregistré
+	RequestID     string // demande d'achat manuel, vide sinon
 	CreatedAt     time.Time
 }
 
 const intentColumns = `id, client_order_id, pair, side, strategy_id, cycle_id, amount, price,
-	target_price, status, order_id, created_at`
+	target_price, status, order_id, request_id, created_at`
 
 func scanIntent(row rowScanner) (OrderIntent, error) {
 	var in OrderIntent
 	var cycleID, orderID sql.NullInt64
+	var requestID sql.NullString
 	err := row.Scan(&in.ID, &in.ClientOrderID, &in.Pair, &in.Side, &in.StrategyID, &cycleID,
-		&in.Amount, &in.Price, &in.TargetPrice, &in.Status, &orderID, &in.CreatedAt)
+		&in.Amount, &in.Price, &in.TargetPrice, &in.Status, &orderID, &requestID, &in.CreatedAt)
 	in.CycleID, in.OrderID = int(cycleID.Int64), int(orderID.Int64)
+	in.RequestID = requestID.String
 	return in, err
 }
 
-func nullableID(id int) any {
-	if id == 0 {
+// nullable range la valeur zéro sous forme de NULL.
+func nullable[T comparable](v T) any {
+	var zero T
+	if v == zero {
 		return nil
 	}
-	return id
+	return v
 }
 
 // CreateOrderIntent enregistre une intention. Si cet appel échoue, l'ordre ne doit
 // pas être envoyé.
 func (db *DB) CreateOrderIntent(in OrderIntent) (*OrderIntent, error) {
 	result, err := db.conn.Exec(`
-		INSERT INTO order_intents (client_order_id, pair, side, strategy_id, cycle_id, amount, price, target_price)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.ClientOrderID, in.Pair, in.Side, in.StrategyID, nullableID(in.CycleID), in.Amount, in.Price, in.TargetPrice)
+		INSERT INTO order_intents (client_order_id, pair, side, strategy_id, cycle_id, amount, price, target_price, request_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ClientOrderID, in.Pair, in.Side, in.StrategyID, nullable(in.CycleID), in.Amount, in.Price, in.TargetPrice, nullable(in.RequestID))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create order intent: %w", err)
 	}
@@ -79,6 +84,20 @@ func (db *DB) GetOrderIntent(id int) (*OrderIntent, error) {
 	in, err := scanIntent(db.conn.QueryRow(`SELECT `+intentColumns+` FROM order_intents WHERE id = ?`, id))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get order intent %d: %w", id, err)
+	}
+	return &in, nil
+}
+
+// GetPlacedRequest retrouve l'ordre déjà posé pour une demande d'achat manuel ; nil si
+// cette demande n'a pas abouti.
+func (db *DB) GetPlacedRequest(requestID string) (*OrderIntent, error) {
+	in, err := scanIntent(db.conn.QueryRow(`SELECT `+intentColumns+` FROM order_intents
+		WHERE request_id = ? AND status = ?`, requestID, IntentPlaced))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up buy request: %w", err)
 	}
 	return &in, nil
 }

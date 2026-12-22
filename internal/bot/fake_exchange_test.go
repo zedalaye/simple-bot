@@ -175,11 +175,11 @@ func (e *fakeExchange) FetchBalance() (map[string]Balance, error) {
 	return map[string]Balance{"USDC": {Free: 10000}, "BTC": {Free: 1}}, nil
 }
 func (e *fakeExchange) GetPrice(string) (float64, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.onPrice != nil {
 		e.onPrice()
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.price, nil
 }
 func (e *fakeExchange) FetchCandles(string, string, *int64, int64) ([]Candle, error) {

@@ -6,6 +6,7 @@ import (
 	"bot/internal/core/database"
 	"bot/internal/logger"
 	"bot/internal/market"
+	"bot/internal/scheduler"
 	"bot/internal/version"
 	"encoding/json"
 	"fmt"
@@ -971,7 +972,13 @@ func registerHandlers(router *gin.Engine, exchangeName, tradingPair string, db *
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "bot client non configuré"})
 				return
 			}
-			msg, err := botClient.TriggerBuy()
+			// Identifiant choisi par le navigateur, un par achat voulu.
+			requestID := c.GetHeader("Idempotency-Key")
+			if !scheduler.ValidRequestID(requestID) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "en-tête Idempotency-Key absent ou invalide (recharger la page)"})
+				return
+			}
+			msg, err := botClient.TriggerBuy(requestID)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return

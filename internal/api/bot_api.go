@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"bot/internal/logger"
+	"bot/internal/scheduler"
 )
 
 type BotAPI struct {
@@ -23,7 +24,8 @@ type BotInterface interface {
 	// FetchBalances returns balances (asset → free/used/total amounts), base currency, quote currency, current price, error
 	FetchBalances() (map[string]BalanceAmounts, string, string, float64, error)
 	// ForceBuy déclenche un achat manuel immédiat et retourne un résumé de l'ordre posé.
-	ForceBuy() (string, error)
+	// La même requestID ne donne lieu qu'à un seul achat.
+	ForceBuy(requestID string) (string, error)
 }
 
 // BalanceAmounts détaille un solde d'actif : disponible, bloqué en ordres ouverts, et total.
@@ -139,8 +141,17 @@ func (api *BotAPI) handleBuy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Sans identifiant, une demande répétée serait un second achat : on la refuse.
+	requestID := r.Header.Get("Idempotency-Key")
+	if !scheduler.ValidRequestID(requestID) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "en-tête Idempotency-Key absent ou invalide"})
+		return
+	}
+
 	logger.Infof("[%s] Manual buy request authenticated from %s", api.exchangeName, r.RemoteAddr)
-	msg, err := api.bot.ForceBuy()
+	msg, err := api.bot.ForceBuy(requestID)
 
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {

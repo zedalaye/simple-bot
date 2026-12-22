@@ -19,7 +19,7 @@ func (tb *testBot) strategy() database.Strategy {
 func (tb *testBot) tryEveryBuy() {
 	tb.tick()
 	_ = tb.manager().ExecuteBuyStrategy(tb.strategy()) // ce que lance le cron
-	_, _ = tb.ForceBuy()
+	_, _ = tb.ForceBuy(requestA)
 }
 
 func TestPauseSurvivesRestart(t *testing.T) {

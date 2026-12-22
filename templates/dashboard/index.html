@@ -143,8 +143,26 @@ const ALL_TIMEFRAMES = [
     function showResult(type, text) {
         result.innerHTML =
             '<div class="alert alert-' + type + ' alert-dismissible fade show" role="alert">' +
-            '<i class="bi bi-cart-check me-2"></i>' + text +
+            '<i class="bi bi-cart-check me-2"></i><span></span>' +
             '<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>';
+        const span = result.querySelector('span');
+        span.style.whiteSpace = 'pre-line';
+        span.textContent = text;
+    }
+
+    // Identifiant de la demande : conservé tant que le bot n'a pas confirmé l'achat,
+    // même si la page est rechargée. Recliquer après une réponse perdue renvoie donc la
+    // même demande, que le bot n'exécute qu'une fois.
+    // (crypto.randomUUID n'existe pas en HTTP simple, getRandomValues si.)
+    const KEY = 'manual-buy-request';
+    function requestID() {
+        let id = sessionStorage.getItem(KEY);
+        if (!id) {
+            id = 'web-' + Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                b => b.toString(16).padStart(2, '0')).join('');
+            sessionStorage.setItem(KEY, id);
+        }
+        return id;
     }
 
     btn.addEventListener('click', async () => {
@@ -155,15 +173,16 @@ const ALL_TIMEFRAMES = [
         const original = btn.innerHTML;
         btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Achat...';
         try {
-            const response = await fetch('/api/buy', { method: 'POST' });
+            const response = await fetch('/api/buy', { method: 'POST', headers: { 'Idempotency-Key': requestID() } });
             const data = await response.json();
             if (!response.ok) {
                 showResult('danger', 'Achat impossible : ' + (data.error || ('HTTP ' + response.status)));
             } else {
-                showResult('success', (data.message || 'Achat posé').replace(/\n/g, '<br>'));
+                sessionStorage.removeItem(KEY);
+                showResult('success', data.message || 'Achat posé');
             }
         } catch (e) {
-            showResult('danger', 'Erreur réseau : ' + e.message);
+            showResult('danger', 'Réponse non reçue (' + e.message + '). Recliquer renvoie la même demande, sans second achat.');
         } finally {
             btn.disabled = false;
             btn.innerHTML = original;

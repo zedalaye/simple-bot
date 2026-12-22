@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +68,12 @@ func NewClientOrderID() string {
 	_, _ = rand.Read(b[:]) // ne renvoie jamais d'erreur
 	return "sb" + hex.EncodeToString(b[:])
 }
+
+var requestIDFormat = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+
+// ValidRequestID vérifie l'identifiant d'une demande d'achat manuel. L'appelant en
+// choisit un par achat voulu et le répète tel quel s'il doit renvoyer sa demande.
+func ValidRequestID(id string) bool { return requestIDFormat.MatchString(id) }
 
 // ReconcileOrders établit le sort des ordres restés en doute. Ne pose aucun ordre.
 func (sm *StrategyManager) ReconcileOrders() error {

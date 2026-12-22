@@ -550,6 +550,17 @@ var migrations = []Migration{
 			);
 		`,
 	},
+	{
+		// Demande d'achat manuel à l'origine de l'intention : une même demande ne peut
+		// aboutir qu'une fois, même répétée après un redémarrage.
+		ID:   23,
+		Name: "add_request_id_to_order_intents",
+		SQL: `
+			ALTER TABLE order_intents ADD COLUMN request_id TEXT;
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_order_intents_request_id ON order_intents(request_id)
+				WHERE request_id IS NOT NULL AND status <> 'ABANDONED';
+		`,
+	},
 }
 
 // NewDB creates a new database connection and applies migrations

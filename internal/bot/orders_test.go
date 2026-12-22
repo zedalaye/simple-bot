@@ -154,7 +154,7 @@ func TestDoubtBlocksEveryOrder(t *testing.T) {
 	tb.tick()
 	tb.wantOrders(database.Buy, 1)
 	tb.wantOrders(database.Sell, 0)
-	if _, err := tb.ForceBuy(); err == nil {
+	if _, err := tb.ForceBuy(requestA); err == nil {
 		t.Fatal("achat manuel accepté malgré un ordre en doute")
 	}
 }

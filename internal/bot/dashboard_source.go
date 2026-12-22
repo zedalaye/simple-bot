@@ -230,4 +230,6 @@ func (d *DashboardSource) Resume() error { return d.bot.Resume() }
 
 // BuyNow déclenche un achat manuel immédiat et retourne un résumé lisible de l'ordre posé.
 // Réservé au dashboard Telegram : il ne fait pas partie de dashboard.Source.
-func (d *DashboardSource) BuyNow() (string, error) { return d.bot.ForceBuy() }
+func (d *DashboardSource) BuyNow(requestID string) (string, error) {
+	return d.bot.ForceBuy(requestID)
+}

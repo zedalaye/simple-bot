@@ -37,7 +37,8 @@ import (
 type Dashboard interface {
 	dashboard.Source
 	// BuyNow déclenche un achat manuel immédiat et retourne un résumé de l'ordre posé.
-	BuyNow() (string, error)
+	// La même requestID ne donne lieu qu'à un seul achat.
+	BuyNow(requestID string) (string, error)
 }
 
 // Handle permet de piloter le dashboard depuis l'extérieur après son démarrage
@@ -199,7 +200,7 @@ func (b *dashboardBot) handleUpdate(u tgUpdate) {
 		if fmt.Sprint(cq.Message.Chat.ID) != b.chatID {
 			return
 		}
-		b.handleCallback(cq.Data, cq.Message.MessageID)
+		b.handleCallback(cq.ID, cq.Data, cq.Message.MessageID)
 		b.answerCallback(cq.ID)
 	}
 }
@@ -249,7 +250,7 @@ func (b *dashboardBot) handleCommand(text string) {
 	}
 }
 
-func (b *dashboardBot) handleCallback(data string, messageID int) {
+func (b *dashboardBot) handleCallback(callbackID, data string, messageID int) {
 	// Le message édité devient le dashboard courant (pour la bannière d'arrêt).
 	b.lastMessageID.Store(int64(messageID))
 
@@ -270,7 +271,7 @@ func (b *dashboardBot) handleCallback(data string, messageID int) {
 	case "buy_confirm":
 		// Étape 2/2 : exécution effective.
 		kb := backKeyboard()
-		msg, err := b.dash.BuyNow()
+		msg, err := b.dash.BuyNow("tg-" + callbackID)
 		if err != nil {
 			b.edit(messageID, "⚠️ Achat impossible : "+err.Error(), &kb)
 			return

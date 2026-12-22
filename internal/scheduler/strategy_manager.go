@@ -174,7 +174,7 @@ func (sm *StrategyManager) ExecuteBuyStrategy(strategy database.Strategy) error 
 		}
 
 		// Execute buy order
-		err = sm.executeBuyOrder(buySignal, strategy)
+		err = sm.executeBuyOrder(buySignal, strategy, "")
 		if err != nil {
 			return fmt.Errorf("failed to execute buy order: %w", err)
 		}
@@ -194,6 +194,8 @@ type ForcedBuyResult struct {
 	LimitPrice  float64
 	TargetPrice float64
 	Reason      string
+	// AlreadyDone : cette demande avait déjà abouti, aucun nouvel ordre n'a été posé.
+	AlreadyDone bool
 }
 
 // ExecuteForcedBuyStrategy pose un achat MANUEL : il réutilise la tarification de
@@ -202,14 +204,28 @@ type ForcedBuyResult struct {
 // est géré côté bot et n'est donc jamais consulté ici. Le plafond de cycles concurrents
 // n'est volontairement PAS appliqué : un achat manuel est un ordre explicite de l'opérateur.
 // L'algorithme doit implémenter algorithms.ForceBuyer, sinon l'achat manuel est refusé.
-func (sm *StrategyManager) ExecuteForcedBuyStrategy(strategy database.Strategy) (ForcedBuyResult, error) {
+//
+// requestID identifie la demande : répétée (double clic, réponse perdue, redémarrage),
+// elle ne donne lieu qu'à un seul achat.
+func (sm *StrategyManager) ExecuteForcedBuyStrategy(strategy database.Strategy, requestID string) (ForcedBuyResult, error) {
 	sm.gate.mu.Lock()
 	defer sm.gate.mu.Unlock()
-	if sm.gate.paused() {
-		return ForcedBuyResult{}, ErrPaused
+	if !ValidRequestID(requestID) {
+		return ForcedBuyResult{}, errors.New("identifiant de demande d'achat absent ou invalide")
 	}
-	if err := sm.reconcile(); err != nil {
+
+	// La réconciliation d'abord : elle peut établir que cette demande a abouti.
+	doubt := sm.reconcile()
+	done, err := sm.db.GetPlacedRequest(requestID)
+	switch {
+	case err != nil:
 		return ForcedBuyResult{}, err
+	case done != nil:
+		return ForcedBuyResult{Amount: done.Amount, LimitPrice: done.Price, TargetPrice: done.TargetPrice, AlreadyDone: true}, nil
+	case doubt != nil:
+		return ForcedBuyResult{}, doubt
+	case sm.gate.paused():
+		return ForcedBuyResult{}, ErrPaused
 	}
 
 	logger.Infof("[%s] Executing FORCED BUY strategy '%s' (%s)", sm.exchangeName, strategy.Name, strategy.AlgorithmName)
@@ -238,7 +254,7 @@ func (sm *StrategyManager) ExecuteForcedBuyStrategy(strategy database.Strategy) 
 		return ForcedBuyResult{}, fmt.Errorf("achat manuel impossible : %s", buySignal.Reason)
 	}
 
-	if err := sm.executeBuyOrder(buySignal, strategy); err != nil {
+	if err := sm.executeBuyOrder(buySignal, strategy, requestID); err != nil {
 		return ForcedBuyResult{}, fmt.Errorf("failed to execute forced buy order: %w", err)
 	}
 
@@ -281,7 +297,7 @@ func (sm *StrategyManager) ExecuteSellStrategy(strategy database.Strategy, curre
 }
 
 // executeBuyOrder executes a buy order from algorithm signal
-func (sm *StrategyManager) executeBuyOrder(buySignal algorithms.BuySignal, strategy database.Strategy) error {
+func (sm *StrategyManager) executeBuyOrder(buySignal algorithms.BuySignal, strategy database.Strategy, requestID string) error {
 	logger.Infof("[%s] Executing buy order for strategy %s: amount=%.4f, price=%.4f",
 		sm.exchangeName, strategy.Name, buySignal.Amount, buySignal.LimitPrice)
 
@@ -291,6 +307,7 @@ func (sm *StrategyManager) executeBuyOrder(buySignal algorithms.BuySignal, strat
 		Amount:      buySignal.Amount,
 		Price:       buySignal.LimitPrice,
 		TargetPrice: buySignal.TargetPrice,
+		RequestID:   requestID,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to place buy order: %w", err)

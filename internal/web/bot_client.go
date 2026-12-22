@@ -118,7 +118,10 @@ func (bc *BotClient) NotifyReload() error {
 
 // TriggerBuy demande au bot un achat manuel immédiat (override : hors condition RSI et
 // hors cooldown). Retourne le résumé de l'ordre posé fourni par le bot.
-func (bc *BotClient) TriggerBuy() (string, error) {
+//
+// requestID est transmis tel quel : si la réponse se perd, renvoyer la même demande
+// ne rachète pas.
+func (bc *BotClient) TriggerBuy(requestID string) (string, error) {
 	if bc.authToken == "" {
 		return "", fmt.Errorf("bot reload token not configured")
 	}
@@ -130,10 +133,15 @@ func (bc *BotClient) TriggerBuy() (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+bc.authToken)
+	req.Header.Set("Idempotency-Key", requestID)
 
-	resp, err := bc.client.Do(req)
+	// Le bot peut attendre la fin d'un contrôle en cours avant de traiter l'achat.
+	client := *bc.client
+	client.Timeout = 90 * time.Second
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed to send buy request: %w", err)
+		return "", fmt.Errorf("réponse du bot non reçue, l'achat a peut-être eu lieu ; "+
+			"cliquer à nouveau renvoie la même demande, sans second achat (%w)", err)
 	}
 	defer resp.Body.Close()
 

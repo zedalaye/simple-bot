@@ -345,7 +345,9 @@ func (b *Bot) IsPaused() bool {
 // que l'achat automatique) ; il peut donc rester en attente jusqu'à ce que le prix le
 // touche. Comme l'ancre du cooldown est le dernier cycle, cet achat repousse aussi le
 // prochain achat automatique. Retourne un résumé lisible pour Telegram.
-func (b *Bot) ForceBuy() (string, error) {
+//
+// requestID identifie la demande de l'opérateur : la répéter ne rachète pas.
+func (b *Bot) ForceBuy(requestID string) (string, error) {
 	strategies, err := b.db.GetAllStrategies()
 	if err != nil {
 		return "", fmt.Errorf("lecture des stratégies : %w", err)
@@ -362,16 +364,20 @@ func (b *Bot) ForceBuy() (string, error) {
 		return "", fmt.Errorf("aucune stratégie activée")
 	}
 
-	res, err := b.strategyScheduler.Load().GetStrategyManager().ExecuteForcedBuyStrategy(*target)
+	res, err := b.strategyScheduler.Load().GetStrategyManager().ExecuteForcedBuyStrategy(*target, requestID)
 	if err != nil {
 		return "", err
 	}
 
 	quote := b.market.QuoteAsset
 	cost := res.Amount * res.LimitPrice
+	title := "🛒 Achat manuel posé"
+	if res.AlreadyDone {
+		title = "ℹ️ Demande déjà exécutée, aucun nouvel achat. Rappel de l'ordre"
+	}
 	msg := fmt.Sprintf(
-		"🛒 Achat manuel posé (%s)\nMontant : %s %s @ %s %s (≈ %.2f %s)\nCible de vente : %s %s",
-		target.Name,
+		"%s (%s)\nMontant : %s %s @ %s %s (≈ %.2f %s)\nCible de vente : %s %s",
+		title, target.Name,
 		b.market.FormatAmount(res.Amount), b.market.GetBaseAsset(),
 		b.market.FormatPrice(res.LimitPrice), quote,
 		cost, quote,
@@ -778,6 +784,7 @@ func (b *Bot) handleFilledBuyOrder(dbOrder database.Order, order Order) {
 	dbCycle, err := b.db.GetCycleForBuyOrder(dbOrder.ID)
 	if err != nil {
 		logger.Errorf("Failed to get cycle from buy order %v: %v", dbOrder.ID, err)
+		return
 	}
 
 	quantity := b.market.FormatAmount(*order.Amount)
@@ -816,6 +823,7 @@ func (b *Bot) handleFilledSellOrder(dbOrder database.Order, order Order) {
 	dbCycle, err := b.db.GetCycleForSellOrder(dbOrder.ID)
 	if err != nil {
 		logger.Errorf("Failed to get cycle from sell order %v: %v", dbOrder.ID, err)
+		return
 	}
 
 	buyValue := dbCycle.BuyOrder.Price * dbCycle.BuyOrder.Amount

@@ -35,6 +35,8 @@ type webUI struct {
 	handler http.Handler
 	db      *database.DB
 	buys    atomic.Int32
+	// lastRequestID : identifiant de la dernière demande d'achat reçue par le bot.
+	lastRequestID atomic.Value
 }
 
 func newWebUI(t *testing.T, password string) *webUI {
@@ -43,6 +45,7 @@ func newWebUI(t *testing.T, password string) *webUI {
 	fakeBot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/buy" {
 			ui.buys.Add(1)
+			ui.lastRequestID.Store(r.Header.Get("Idempotency-Key"))
 		}
 		_, _ = w.Write([]byte(`{"status":"success","message":"posé"}`))
 	}))
