@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -62,6 +63,14 @@ func (s *okxServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, reply)
 }
 
+// received rend une copie des ordres et requêtes reçus : le serveur peut encore être en
+// train de clore la dernière connexion.
+func (s *okxServer) received() (placed []map[string]any, fetched []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.placed), slices.Clone(s.fetched)
+}
+
 func TestMinimumAmountIsRead(t *testing.T) {
 	if m := newOKXTestExchange(t, &okxServer{}).GetMarket("BTC/USDC"); m.MinAmount != 0.00001 {
 		t.Errorf("quantité minimale %v, 0.00001 attendue", m.MinAmount)
@@ -100,10 +109,11 @@ func TestClientOrderIDIsSentToOKX(t *testing.T) {
 			t.Fatalf("pose : %+v, %v", o, err)
 		}
 	}
-	if len(s.placed) != 2 {
-		t.Fatalf("%d ordres reçus, 2 attendus", len(s.placed))
+	placed, _ := s.received()
+	if len(placed) != 2 {
+		t.Fatalf("%d ordres reçus, 2 attendus", len(placed))
 	}
-	for _, o := range s.placed {
+	for _, o := range placed {
 		if o["clOrdId"] != clientID || o["ordType"] != "post_only" {
 			t.Errorf("ordre reçu par OKX : %v", o)
 		}
@@ -123,7 +133,8 @@ func TestFetchOrderByClientIDOnTheWire(t *testing.T) {
 	if *o.Id != "42" || *o.Status != "canceled" || *o.Amount != 0.001 || *o.Filled != 0.0004 || *o.Price != 90000 {
 		t.Errorf("ordre relu : %+v", o)
 	}
-	if q := s.fetched[0]; !strings.Contains(q, "clOrdId="+clientID) || strings.Contains(q, "ordId=&") || strings.Contains(q, "&ordId=") {
+	_, fetched := s.received()
+	if q := fetched[0]; !strings.Contains(q, "clOrdId="+clientID) || strings.Contains(q, "ordId=&") || strings.Contains(q, "&ordId=") {
 		t.Errorf("requête %q", q)
 	}
 }
@@ -154,8 +165,8 @@ func TestOrderErrorsAreClassified(t *testing.T) {
 			if got := errors.Is(err, bot.ErrOrderRejected); got != tc.rejected {
 				t.Errorf("refus établi = %v, attendu %v (%v)", got, tc.rejected, err)
 			}
-			if len(s.placed) != 1 {
-				t.Errorf("%d envois, 1 attendu", len(s.placed))
+			if placed, _ := s.received(); len(placed) != 1 {
+				t.Errorf("%d envois, 1 attendu", len(placed))
 			}
 		})
 	}
@@ -165,7 +176,8 @@ func TestOrderErrorsAreClassified(t *testing.T) {
 	if _, err := e.FetchOrderByClientID(clientID, "BTC/USDC"); !errors.Is(err, bot.ErrOrderNotFound) {
 		t.Errorf("51603 : %v", err)
 	}
-	s.orderReply = `{"code":"50001","msg":"Service temporarily unavailable","data":[]}`
+	s = &okxServer{orderReply: `{"code":"50001","msg":"Service temporarily unavailable","data":[]}`}
+	e = newOKXTestExchange(t, s)
 	if _, err := e.FetchOrderByClientID(clientID, "BTC/USDC"); err == nil || errors.Is(err, bot.ErrOrderNotFound) {
 		t.Errorf("panne prise pour une absence : %v", err)
 	}
