@@ -112,8 +112,8 @@ github.com/gabriel-vasile/mimetype v1.4.16 h1:5izNFuvA37st1dDRAcA7TtmngBmRgiIPDm
 github.com/gabriel-vasile/mimetype v1.4.16/go.mod h1:3oFFwxX8kTklZwzIl2aQEDZT0lKY8xH92ST88bAwba4=
 github.com/getsentry/sentry-go v0.27.0 h1:Pv98CIbtB3LkMWmXi4Joa5OOcwbmnX88sF5qbK3r3Ps=
 github.com/getsentry/sentry-go v0.27.0/go.mod h1:lc76E2QywIyW8WuBnwl8Lc4bkmQH4+w1gwTf25trprY=
-github.com/gin-contrib/multitemplate v1.1.6 h1:6YKSigaXUVB/yj2uePbbjBAHk5qWtZ0zZE2DXlPnbWM=
-github.com/gin-contrib/multitemplate v1.1.6/go.mod h1:e8JB4D50/wvRltAHiV1cYrVzCowgv/e7aKLKYHF6E3o=
+github.com/gin-contrib/multitemplate v1.1.7 h1:P94XHjpp4sDIHiYY1VViTiOsrKmaCXntSgUXb4QIpAw=
+github.com/gin-contrib/multitemplate v1.1.7/go.mod h1:A/Kd40RFMBvRiBMlgb+wXEPl+lN2dcScpLPhaQjHnYM=
 github.com/gin-contrib/sse v1.2.1 h1:VAN6YEQlc6DbKmGYzSHZ72JWk5fp4gZaDwie4+bXx7s=
 github.com/gin-contrib/sse v1.2.1/go.mod h1:9ivB3pROCxcwnwHvAoYaHLwNQMGmzCjgriA04TuNIAc=
 github.com/gin-gonic/gin v1.12.0 h1:b3YAbrZtnf8N//yjKeU2+MQsh2mY5htkZidOM7O0wG8=
