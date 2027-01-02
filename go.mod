@@ -11,9 +11,9 @@ require (
 	// (code 50112). Ne remonter qu'après correction en amont, en revérifiant l'auth.
 	// juno v0.14.0 et lighter-go v1.0.8 sont figés pour la même raison de compatibilité.
 	github.com/ccxt/ccxt/go/v4 v4.5.78 // direct
-	github.com/cinar/indicator/v2 v2.1.48 // direct
-	github.com/gin-contrib/multitemplate v1.1.6 // direct
-	github.com/gin-gonic/gin v1.12.0 // direct
+	github.com/cinar/indicator/v2 v2.1.49 // direct
+	github.com/gin-contrib/multitemplate v1.1.8 // direct
+	github.com/gin-gonic/gin v1.13.0 // direct
 	github.com/go-co-op/gocron/v2 v2.23.2 // direct
 	github.com/joho/godotenv v1.5.1 // direct
 	github.com/mattn/go-sqlite3 v1.14.55 // direct
