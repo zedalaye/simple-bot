@@ -62,8 +62,8 @@ github.com/ccxt/ccxt/go/v4 v4.5.78 h1:TUUhC1SVi0ecSthpHz5j4nNi9YUqtI5zATADagobpp
 github.com/ccxt/ccxt/go/v4 v4.5.78/go.mod h1:07lnjRFMDZ6P+dsmtKAiX8EHOa7GcMzObzGjfwuGoX8=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
-github.com/cinar/indicator/v2 v2.1.48 h1:fE5Mb6C8b6nv9WtPYwyXNCCn9utrub8MiKuXjCslZjs=
-github.com/cinar/indicator/v2 v2.1.48/go.mod h1:Ts293VYPlwl2QpRdXw+LJmadRmYEmrmkKWdvNGA/xQs=
+github.com/cinar/indicator/v2 v2.1.49 h1:aCwgIcx5pPxGsHwZqxbt3TZS2wciwU1R3Kb/aTQW+lc=
+github.com/cinar/indicator/v2 v2.1.49/go.mod h1:Ts293VYPlwl2QpRdXw+LJmadRmYEmrmkKWdvNGA/xQs=
 github.com/cloudwego/base64x v0.1.7 h1:NppS+Fgzg5ovhn4NkUXaDT3x9jldgH5ToMCqzBSi2zI=
 github.com/cloudwego/base64x v0.1.7/go.mod h1:Cu1PV9zfrSf7ET2tIbWbbEy7jO7HHJ13q4X2SQ8aWYg=
 github.com/cockroachdb/errors v1.11.3 h1:5bA+k2Y6r+oz/6Z/RFlNeVCesGARKuC6YymtcDrbC/I=
@@ -112,12 +112,12 @@ github.com/gabriel-vasile/mimetype v1.4.16 h1:5izNFuvA37st1dDRAcA7TtmngBmRgiIPDm
 github.com/gabriel-vasile/mimetype v1.4.16/go.mod h1:3oFFwxX8kTklZwzIl2aQEDZT0lKY8xH92ST88bAwba4=
 github.com/getsentry/sentry-go v0.27.0 h1:Pv98CIbtB3LkMWmXi4Joa5OOcwbmnX88sF5qbK3r3Ps=
 github.com/getsentry/sentry-go v0.27.0/go.mod h1:lc76E2QywIyW8WuBnwl8Lc4bkmQH4+w1gwTf25trprY=
-github.com/gin-contrib/multitemplate v1.1.6 h1:6YKSigaXUVB/yj2uePbbjBAHk5qWtZ0zZE2DXlPnbWM=
-github.com/gin-contrib/multitemplate v1.1.6/go.mod h1:e8JB4D50/wvRltAHiV1cYrVzCowgv/e7aKLKYHF6E3o=
+github.com/gin-contrib/multitemplate v1.1.8 h1:hkqkEk6AvvFggadyoodtPcnpWGEjQ1c5N6y4lwczIeY=
+github.com/gin-contrib/multitemplate v1.1.8/go.mod h1:MqdFCDRjJYrrCDrk81VxHzGCjZedk5WY4XKdnYYmWtU=
 github.com/gin-contrib/sse v1.2.1 h1:VAN6YEQlc6DbKmGYzSHZ72JWk5fp4gZaDwie4+bXx7s=
 github.com/gin-contrib/sse v1.2.1/go.mod h1:9ivB3pROCxcwnwHvAoYaHLwNQMGmzCjgriA04TuNIAc=
-github.com/gin-gonic/gin v1.12.0 h1:b3YAbrZtnf8N//yjKeU2+MQsh2mY5htkZidOM7O0wG8=
-github.com/gin-gonic/gin v1.12.0/go.mod h1:VxccKfsSllpKshkBWgVgRniFFAzFb9csfngsqANjnLc=
+github.com/gin-gonic/gin v1.13.0 h1:a8uvyImj3VM1vHlkAuJB8f4/pr9CnhLzMrtb2+k3pM8=
+github.com/gin-gonic/gin v1.13.0/go.mod h1:DijFdufvGXd3nufnURJANBPLspsNSKf0Rsvc0ATWeRQ=
 github.com/go-co-op/gocron/v2 v2.23.2 h1:MI2iotc5ybmfcWWDZ8yL30uk8oIYm+1RK17ZEg/ivlE=
 github.com/go-co-op/gocron/v2 v2.23.2/go.mod h1:QwAfxPmGC9tPDL5R9R3inaJYPDvYEXs/zkYrXD3L9jk=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
